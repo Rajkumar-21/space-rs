@@ -1,113 +1,160 @@
-# install.ps1 — Install space-rs on Windows (no Rust required).
+# install.ps1 — Build and install space-rs from source on Windows.
+# No pre-built binaries needed — compiles natively on the target machine.
 #
 # Usage (PowerShell):
 #   iwr -useb https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.ps1 | iex
-#   iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.1.3/install.ps1 | iex -v v0.1.3
+#   iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.1/install.ps1 | iex
 #
+
 [CmdletBinding()]
-param(
-  [string]$Version = ""
-)
+param()
 
 $ErrorActionPreference = "Stop"
 
-$REPO = "Rajkumar-21/space-rs"
+$REPO   = "Rajkumar-21/space-rs"
 $BIN_NAME = "space-rs"
 $INSTALL_DIR = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "space-rs" } else { "C:\Program Files\space-rs" }
 
-Write-Host "==> space-rs installer (Windows)" -ForegroundColor Cyan
-Write-Host "    Repo:    $REPO"
+Write-Host "============================================================" -ForegroundColor Cyan
+Write-Host "  space-rs — build & install from source (Windows)" -ForegroundColor Cyan
+Write-Host "============================================================" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------------------
-# Resolve version
+# 1. Install Rust if missing
 # ---------------------------------------------------------------------------
-if ([string]::IsNullOrWhiteSpace($Version)) {
-  try {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/${REPO}/releases/latest" -TimeoutSec 30
-    $Version = $release.tag_name
-  } catch {
-    Write-Error "could not determine latest release version"
-    exit 1
-  }
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Write-Host ""
+    Write-Host "==> Rust not found. Installing via rustup..." -ForegroundColor Cyan
+
+    $rustupUrl = "https://win.rustup.rs/x86_64-pc-windows-gnu"
+    $rustupInstaller = Join-Path $env:TEMP "rustup-init.exe"
+
+    try {
+        Invoke-WebRequest -Uri $rustupUrl -OutFile $rustupInstaller -TimeoutSec 120
+        # Install rustup silently (accept defaults)
+        & $rustupInstaller -y --profile minimal | Out-Null
+    } catch {
+        Write-Error "failed to download or run rustup installer"
+        exit 1
+    }
+
+    # Add cargo to PATH for this session
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+} else {
+    Write-Host "==> Rust already installed: $(cargo --version)" -ForegroundColor Green
 }
 
-# Strip leading 'v' if present
-$Tag = $Version -replace '^v', ''
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 
-# Determine architecture
-$ARCH = [Environment]::Is64BitOperatingSystem ? "x86_64" : "x86"
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Write-Error "cargo not found after Rust installation"
+    exit 1
+}
 
-$ASSET_NAME = "${BIN_NAME}-${Tag}-windows.zip"
-$DOWNLOAD_URL = "https://github.com/${REPO}/releases/download/${Version}/${ASSET_NAME}"
-
-Write-Host "    Version: $Version"
-Write-Host "    Arch:    $ARCH"
-Write-Host "    Install: $INSTALL_DIR"
-Write-Host "    URL:     $DOWNLOAD_URL"
+Write-Host "    cargo: $(cargo --version)" -ForegroundColor Green
+Write-Host "    rustc: $(rustc --version)" -ForegroundColor Green
 
 # ---------------------------------------------------------------------------
-# Download
+# 2. Download source
 # ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "==> Downloading source from GitHub..." -ForegroundColor Cyan
+
 $TEMP_DIR = Join-Path $env:TEMP "space-rs-install-$(Get-Random)"
 New-Item -ItemType Directory -Path $TEMP_DIR -Force | Out-Null
 
 try {
-  Write-Host "==> Downloading $ASSET_NAME..." -ForegroundColor Cyan
-  Invoke-WebRequest -Uri $DOWNLOAD_URL -OutFile (Join-Path $TEMP_DIR $ASSET_NAME) -TimeoutSec 120
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        Write-Host "    Cloning repository..." -ForegroundColor Green
+        git clone --depth 1 --branch master "https://github.com/${REPO}.git" (Join-Path $TEMP_DIR "space-rs") | Out-Null
+    } else {
+        Write-Host "    git not found, downloading source archive..." -ForegroundColor Yellow
+        $archiveUrl = "https://github.com/${REPO}/archive/refs/heads/master.tar.gz"
+        $archivePath = Join-Path $TEMP_DIR "space-rs.tar.gz"
+        Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath -TimeoutSec 120
 
-  Write-Host "==> Extracting..." -ForegroundColor Cyan
-  Expand-Archive -Path (Join-Path $TEMP_DIR $ASSET_NAME) -DestinationPath $TEMP_DIR -Force
+        # Expand tar.gz (Windows 10+ has tar built-in)
+        tar -xzf $archivePath -C $TEMP_DIR
+        $extracted = Get-ChildItem -Path $TEMP_DIR -Filter "space-rs-*" -Directory | Select-Object -First 1
+        Move-Item -Path $extracted.FullName -Destination (Join-Path $TEMP_DIR "space-rs")
+    }
 
-  # Find the exe inside the archive
-  $EXE_PATH = Get-ChildItem -Path $TEMP_DIR -Filter "${BIN_NAME}.exe" -Recurse | Select-Object -First 1
-  if (-not $EXE_PATH) {
-    throw "could not find ${BIN_NAME}.exe in archive"
-  }
+    $SRC_DIR = Join-Path $TEMP_DIR "space-rs"
+} catch {
+    Write-Error "failed to download source: $_"
+    exit 1
+}
 
-  # ---------------------------------------------------------------------------
-  # Install
-  # ---------------------------------------------------------------------------
-  Write-Host "==> Installing to $INSTALL_DIR..." -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+# 3. Build release
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "==> Building release binary (this may take several minutes)..." -ForegroundColor Cyan
 
-  if (-not (Test-Path $INSTALL_DIR)) {
+try {
+    & cargo build --release --bin $BIN_NAME -WorkingDirectory $SRC_DIR
+} catch {
+    Write-Error "cargo build failed: $_"
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+# 4. Install
+# ---------------------------------------------------------------------------
+$RELEASE_BIN = Join-Path $SRC_DIR "target\release\${BIN_NAME}.exe"
+if (-not (Test-Path $RELEASE_BIN)) {
+    Write-Error "built binary not found at $RELEASE_BIN"
+    exit 1
+}
+
+Write-Host ""
+Write-Host "==> Installing to $INSTALL_DIR..." -ForegroundColor Cyan
+
+if (-not (Test-Path $INSTALL_DIR)) {
     New-Item -ItemType Directory -Path $INSTALL_DIR -Force | Out-Null
-  }
+}
 
-  $DEST_EXE = Join-Path $INSTALL_DIR "${BIN_NAME}.exe"
-  Copy-Item -Path $EXE_PATH.FullName -Destination $DEST_EXE -Force
+$DEST_EXE = Join-Path $INSTALL_DIR "${BIN_NAME}.exe"
+Copy-Item -Path $RELEASE_BIN -Destination $DEST_EXE -Force
 
-  # ---------------------------------------------------------------------------
-  # Add to PATH (user level)
-  # ---------------------------------------------------------------------------
-  $currentPath = [Environment]::GetEnvironmentVariable("PATH", "User")
-  $pathEntries = $currentPath -split ';' | Where-Object { $_ -ne "" }
-  if ($pathEntries -notcontains $INSTALL_DIR) {
+# ---------------------------------------------------------------------------
+# 5. Add to PATH (user level)
+# ---------------------------------------------------------------------------
+$currentPath = [Environment]::GetEnvironmentVariable("PATH", "User")
+$pathEntries = @($currentPath -split ';' | Where-Object { $_ -ne "" })
+
+if ($pathEntries -notcontains $INSTALL_DIR) {
     $newPath = ($pathEntries + $INSTALL_DIR) -join ';'
     [Environment]::SetEnvironmentVariable("PATH", $newPath, "User")
     Write-Host "    Added $INSTALL_DIR to your PATH (user level)." -ForegroundColor Green
     Write-Host "    Please restart your terminal or run: refreshenv" -ForegroundColor Yellow
-  } else {
+} else {
     Write-Host "    $INSTALL_DIR is already in your PATH." -ForegroundColor Green
-  }
+}
 
-  # ---------------------------------------------------------------------------
-  # Verify
-  # ---------------------------------------------------------------------------
-  Write-Host "==> Verifying installation..." -ForegroundColor Cyan
-  try {
+# ---------------------------------------------------------------------------
+# 6. Verify
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "==> Verifying installation..." -ForegroundColor Cyan
+
+try {
     $installedVer = & $DEST_EXE --version 2>$null
     if (-not $installedVer) { $installedVer = "unknown" }
     Write-Host ""
-    Write-Host "✓ space-rs $installedVer installed successfully to $DEST_EXE" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "Usage: space-rs [PATH]        # scan a directory" -ForegroundColor Green
-    Write-Host "       space-rs -i            # interactive drill-down" -ForegroundColor Green
-    Write-Host "       space-rs --export html # export a report" -ForegroundColor Green
-  } catch {
+    Write-Host "============================================================" -ForegroundColor Green
+    Write-Host "  ✓ space-rs $installedVer installed successfully!" -ForegroundColor Green
+    Write-Host "  Location: $DEST_EXE" -ForegroundColor Green
+    Write-Host "============================================================" -ForegroundColor Green
+    echo ""
+    echo "Usage:"
+    echo "  space-rs [PATH]           # scan a directory"
+    echo "  space-rs -i               # interactive drill-down TUI"
+    echo "  space-rs --export html    # export a detailed report"
+} catch {
     Write-Host ""
     Write-Host "✓ space-rs installed to $DEST_EXE" -ForegroundColor Green
     Write-Host "   Run: & '$DEST_EXE' [PATH]" -ForegroundColor Green
-  }
 } finally {
-  Remove-Item -Recurse -Force $TEMP_DIR -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $TEMP_DIR -ErrorAction SilentlyContinue
 }

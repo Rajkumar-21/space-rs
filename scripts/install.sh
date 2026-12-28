@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 #
-# install.sh — Install space-rs on Linux or macOS (no Rust required).
+# install.sh — Build and install space-rs from source on Linux/macOS.
+# No pre-built binaries needed — compiles natively on the target machine.
 #
 # Usage:
 #   curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.sh | sh
-#   curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.1.3/install.sh | sh -s -- v0.1.3
+#   curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.1/install.sh | sh
 #
 set -euo pipefail
 
@@ -12,142 +13,125 @@ REPO="Rajkumar-21/space-rs"
 BIN_NAME="space-rs"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-fail() {
-  echo "error: $*" >&2
-  exit 1
-}
+fail() { echo "error: $*" >&2; exit 1; }
+need_cmd() { command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"; }
 
-need_cmd() {
-  if ! command -v "$1" >/dev/null 2>&1; then
-    fail "required command not found: $1"
-  fi
-}
+echo "============================================================"
+echo "  space-rs — build & install from source (Linux/macOS)"
+echo "============================================================"
 
 # ---------------------------------------------------------------------------
-# Detect OS & architecture
+# 1. Detect OS
 # ---------------------------------------------------------------------------
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-ARCH="$(uname -m)"
-
 case "$OS" in
-  linux)   OS_LABEL="linux" ;;
-  darwin)  OS_LABEL="macos" ;;
-  *)       fail "unsupported operating system: $OS" ;;
-esac
-
-case "$ARCH" in
-  x86_64|amd64)   ARCH_LABEL="x86_64" ;;
-  aarch64|arm64)  ARCH_LABEL="aarch64" ;;
-  *)              fail "unsupported architecture: $ARCH" ;;
+  linux)   ;;
+  darwin)  ;;
+  *)       fail "unsupported OS: $OS (this script is for Linux/macOS)" ;;
 esac
 
 # ---------------------------------------------------------------------------
-# Resolve version
+# 2. Install Rust if missing
 # ---------------------------------------------------------------------------
-VERSION="${1:-}"
-if [ -z "$VERSION" ]; then
+if ! command -v cargo >/dev/null 2>&1; then
+  echo ""
+  echo "==> Rust not found. Installing via rustup..."
   need_cmd curl
-  VERSION="$(curl -fsS "https://api.github.com/repos/${REPO}/releases/latest" \
-    | grep '"tag_name":' \
-    | sed -E 's/.*"([^"]+)".*/\1/' 2>/dev/null)" \
-    || fail "could not determine latest release version"
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+  # shellcheck source=/dev/null
+  . "$HOME/.cargo/env"
+  export PATH="$HOME/.cargo/bin:$PATH"
+else
+  echo "==> Rust already installed: $(cargo --version)"
 fi
 
-# Strip leading 'v' if present for filename matching, but keep it for the URL tag
-TAG="${VERSION#v}"
+# Make sure cargo is on PATH
+export PATH="$HOME/.cargo/bin:$PATH"
+need_cmd cargo
+need_cmd rustc
+
+echo "    cargo: $(cargo --version)"
+echo "    rustc: $(rustc --version)"
 
 # ---------------------------------------------------------------------------
-# Determine the asset filename
-# ---------------------------------------------------------------------------
-case "$OS_LABEL" in
-  macos)
-    ASSET_NAME="${BIN_NAME}-${TAG}-macos.tar.gz"
-    ;;
-  linux)
-    ASSET_NAME="${BIN_NAME}-${TAG}-linux.tar.gz"
-    ;;
-esac
-
-DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET_NAME}"
-
-echo "==> space-rs installer"
-echo "    Repo:    ${REPO}"
-echo "    Version: ${VERSION}"
-echo "    OS:      ${OS_LABEL}"
-echo "    Arch:    ${ARCH_LABEL}"
-echo "    Install: ${INSTALL_DIR}"
-echo "    URL:     ${DOWNLOAD_URL}"
-
-# ---------------------------------------------------------------------------
-# Download & install
+# 3. Download source
 # ---------------------------------------------------------------------------
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
-need_cmd curl
-need_cmd tar
+echo ""
+echo "==> Downloading source from GitHub..."
 
-echo "==> Downloading ${ASSET_NAME}..."
-curl -fL --progress-bar -o "$TMPDIR/$ASSET_NAME" "$DOWNLOAD_URL" \
-  || fail "download failed: $DOWNLOAD_URL"
-
-echo "==> Extracting..."
-tar -xzf "$TMPDIR/$ASSET_NAME" -C "$TMPDIR"
-
-# Find the binary inside the archive
-BIN_PATH=""
-for candidate in "$TMPDIR/${BIN_NAME}-${TAG}-${OS_LABEL}/${BIN_NAME}" \
-                 "$TMPDIR/${BIN_NAME}" \
-                 "$TMPDIR/${BIN_NAME}-${TAG}-${OS_LABEL}/${BIN_NAME}${EXT}"; do
-  if [ -f "$candidate" ]; then
-    BIN_PATH="$candidate"
-    break
-  fi
-done
-
-if [ -z "$BIN_PATH" ]; then
-  fail "could not find ${BIN_NAME} binary in archive"
+if command -v git >/dev/null 2>&1; then
+  git clone --depth 1 --branch master "https://github.com/${REPO}.git" "$TMPDIR/space-rs" \
+    || fail "git clone failed"
+else
+  need_cmd curl
+  curl -fL "https://github.com/${REPO}/archive/refs/heads/master.tar.gz" \
+    -o "$TMPDIR/space-rs.tar.gz" || fail "download failed"
+  tar -xzf "$TMPDIR/space-rs.tar.gz" -C "$TMPDIR"
+  mv "$TMPDIR"/space-rs-* "$TMPDIR/space-rs"
 fi
 
+SRC_DIR="$TMPDIR/space-rs"
+
 # ---------------------------------------------------------------------------
-# Install
+# 4. Build release
 # ---------------------------------------------------------------------------
-echo "==> Installing to ${INSTALL_DIR}..."
+echo ""
+echo "==> Building release binary (this may take a few minutes)..."
+(cd "$SRC_DIR" && cargo build --release --bin "$BIN_NAME") \
+  || fail "cargo build failed"
+
+# ---------------------------------------------------------------------------
+# 5. Install
+# ---------------------------------------------------------------------------
+RELEASE_BIN="$SRC_DIR/target/release/$BIN_NAME"
+if [ ! -f "$RELEASE_BIN" ]; then
+  fail "built binary not found at $RELEASE_BIN"
+fi
+
+echo ""
+echo "==> Installing to $INSTALL_DIR..."
 
 if [ ! -d "$INSTALL_DIR" ]; then
   if [ "$(id -u)" -eq 0 ]; then
     mkdir -p "$INSTALL_DIR"
   else
-    sudo mkdir -p "$INSTALL_DIR" || fail "cannot create ${INSTALL_DIR}"
+    sudo mkdir -p "$INSTALL_DIR" || fail "cannot create $INSTALL_DIR"
   fi
 fi
 
 if [ "$(id -u)" -eq 0 ]; then
-  cp "$BIN_PATH" "$INSTALL_DIR/${BIN_NAME}"
-  chmod +x "$INSTALL_DIR/${BIN_NAME}"
+  cp "$RELEASE_BIN" "$INSTALL_DIR/$BIN_NAME"
+  chmod +x "$INSTALL_DIR/$BIN_NAME"
 else
-  sudo cp "$BIN_PATH" "$INSTALL_DIR/${BIN_NAME}" || fail "cannot copy to ${INSTALL_DIR}"
-  sudo chmod +x "$INSTALL_DIR/${BIN_NAME}" || fail "cannot chmod ${INSTALL_DIR}/${BIN_NAME}"
+  sudo cp "$RELEASE_BIN" "$INSTALL_DIR/$BIN_NAME" || fail "cannot copy to $INSTALL_DIR"
+  sudo chmod +x "$INSTALL_DIR/$BIN_NAME" || fail "cannot chmod"
 fi
 
 # ---------------------------------------------------------------------------
-# Verify
+# 6. Verify
 # ---------------------------------------------------------------------------
-echo "==> Verifying installation..."
-if command -v "${BIN_NAME}" >/dev/null 2>&1; then
-  INSTALLED_VERSION="$(${BIN_NAME} --version 2>/dev/null || echo "unknown")"
+echo ""
+echo "==> Verifying..."
+export PATH="$INSTALL_DIR:$PATH"
+if command -v "$BIN_NAME" >/dev/null 2>&1; then
+  INSTALLED_VER="$("$BIN_NAME" --version 2>/dev/null || echo "unknown")"
   echo ""
-  echo "✓ space-rs ${INSTALLED_VERSION} installed successfully to ${INSTALL_DIR}/${BIN_NAME}"
+  echo "============================================================"
+  echo "  ✓ space-rs $INSTALLED_VER installed successfully!"
+  echo "  Location: $INSTALL_DIR/$BIN_NAME"
+  echo "============================================================"
   echo ""
-  echo "Usage: ${BIN_NAME} [PATH]        # scan a directory"
-  echo "       ${BIN_NAME} -i            # interactive drill-down"
-  echo "       ${BIN_NAME} --export html # export a report"
+  echo "Usage:"
+  echo "  $BIN_NAME [PATH]           # scan a directory"
+  echo "  $BIN_NAME -i               # interactive drill-down TUI"
+  echo "  $BIN_NAME --export html    # export a detailed report"
+  echo ""
+  echo "If '$BIN_NAME' is not found, add $INSTALL_DIR to your PATH:"
+  echo "  export PATH=\"\$PATH:$INSTALL_DIR\""
 else
-  echo ""
-  echo "✓ space-rs installed to ${INSTALL_DIR}/${BIN_NAME}"
-  echo "   Note: ${INSTALL_DIR} may not be in your PATH. Add it:"
-  echo "   export PATH=\"\$PATH:${INSTALL_DIR}\""
+  echo "✓ Installed to $INSTALL_DIR/$BIN_NAME"
+  echo "   (add $INSTALL_DIR to your PATH if needed)"
 fi
