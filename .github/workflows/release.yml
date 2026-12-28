@@ -75,6 +75,7 @@ jobs:
       # release assets (one-liner install from GitHub).
       # ---------------------------------------------------------------
       - name: Stage install scripts
+        shell: bash
         run: |
           mkdir -p dist
           cp scripts/install.sh dist/install.sh
