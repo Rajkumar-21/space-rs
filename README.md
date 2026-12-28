@@ -111,10 +111,11 @@ The OS is detected at startup via `std::env::consts::OS` and reported on stderr:
   `-a`; reparse points/symlinks reported but not followed.
 - **macOS / Linux**: names starting with `.` hidden unless `-a`; symlinks not followed.
 
-## Installing on machines without Rust
+## Installing on any machine (no Rust needed)
 
-You do **not** need Rust or a compiler on the target machine. Install directly
-from GitHub with a one-liner:
+The install script detects your OS, installs Rust if missing, builds `space-rs`
+from source natively, and installs it — all in one command. No pre-built
+binaries required.
 
 ### Linux / macOS (bash)
 
@@ -125,7 +126,7 @@ curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/inst
 Install a specific version:
 
 ```bash
-curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.1.3/install.sh | sh -s -- v0.1.3
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.2/install.sh | sh
 ```
 
 ### Windows (PowerShell)
@@ -137,16 +138,18 @@ iwr -useb https://github.com/Rajkumar-21/space-rs/releases/latest/download/insta
 Install a specific version:
 
 ```powershell
-iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.1.3/install.ps1 | iex -v v0.1.3
+iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.2/install.ps1 | iex
 ```
 
 ### What the installer does
 
-- Detects your OS (Linux, macOS, Windows) and architecture (x86_64, arm64)
-- Downloads the correct release asset from GitHub
-- Installs `space-rs` to a system directory (`/usr/local/bin` or `C:\Program Files\space-rs`)
-- Adds the install directory to your PATH
-- Verifies the installation by running `space-rs --version`
+1. **Detects OS** (Linux, macOS, Windows) and architecture
+2. **Installs Rust** via rustup if `cargo` is not already on the system
+3. **Downloads source** from GitHub (git clone or source archive)
+4. **Builds release** with `cargo build --release` — compiles natively for your OS/arch
+5. **Installs binary** to a system directory (`/usr/local/bin` or `C:\Program Files\space-rs`)
+6. **Adds to PATH** so you can run `space-rs` from any terminal
+7. **Verifies** by running `space-rs --version`
 
 After installation, restart your terminal and run:
 
