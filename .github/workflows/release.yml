@@ -7,6 +7,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build ${{ matrix.os }}
@@ -59,6 +63,7 @@ jobs:
       - name: Package (macOS) — .tar.gz + .app + .dmg
         if: matrix.os == 'macos-latest'
         shell: bash
+        continue-on-error: true
         run: |
           chmod +x scripts/package.sh
           ./scripts/package.sh
