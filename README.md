@@ -120,13 +120,13 @@ binaries required.
 ### Linux / macOS (bash)
 
 ```bash
-curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.sh | bash
 ```
 
 Install a specific version:
 
 ```bash
-curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.2/install.sh | sh
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.3/install.sh | bash
 ```
 
 ### Windows (PowerShell)

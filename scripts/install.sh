@@ -4,10 +4,10 @@
 # No pre-built binaries needed — compiles natively on the target machine.
 #
 # Usage:
-#   curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.sh | sh
-#   curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.1/install.sh | sh
+#   curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.1/install.sh | bash
 #
-set -euo pipefail
+set -eu
 
 REPO="Rajkumar-21/space-rs"
 BIN_NAME="space-rs"
