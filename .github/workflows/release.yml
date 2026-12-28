@@ -73,9 +73,6 @@ jobs:
       # ---------------------------------------------------------------
       # Publish everything to the GitHub Release.
       # ---------------------------------------------------------------
-      - name: Ensure dist directory exists
-        run: mkdir -p dist
-
       - name: Upload package as release asset
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')
