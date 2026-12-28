@@ -10,7 +10,7 @@
 # Target machines do NOT need Rust or a compiler installed — just unpack
 # and run the `space-rs` binary (or run the installer).
 #
-set -euo pipefail
+set -eu
 
 cd "$(dirname "$0")/.."
 
