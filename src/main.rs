@@ -569,9 +569,26 @@ fn interactive_cli() -> Option<Cli> {
     })
 }
 
+/// Check if any positional (non-flag) argument was passed on the command line.
+fn has_positional_arg() -> bool {
+    for arg in std::env::args().skip(1) {
+        if !arg.starts_with('-') {
+            return true;
+        }
+    }
+    false
+}
+
 fn main() {
     let cli = if std::env::args().len() <= 1 {
+        // No arguments at all → full interactive mode
         match interactive_cli() {
+            Some(c) => c,
+            None => return,
+        }
+    } else if !has_positional_arg() {
+        // Flags only (e.g. --export txt) but no path → prompt for path interactively
+        match interactive_cli_with_defaults() {
             Some(c) => c,
             None => return,
         }
@@ -627,6 +644,37 @@ fn main() {
     }
 }
 
+/// Interactive CLI when flags are passed but no path — skips already-specified
+/// options and only prompts for the missing path (plus optional overrides).
+fn interactive_cli_with_defaults() -> Option<Cli> {
+    let parsed = Cli::try_parse().ok()?;
+
+    let path = match read_line(&format!(
+        "Directory path to scan [{}]: ",
+        parsed.path.display()
+    )) {
+        Ok(p) if p.is_empty() => parsed.path,
+        Ok(p) => PathBuf::from(p),
+        Err(_) => return None,
+    };
+
+    if !path.exists() {
+        eprintln!("error: path does not exist: {}", path.display());
+        return None;
+    }
+
+    Some(Cli {
+        path,
+        all: parsed.all,
+        max_depth: parsed.max_depth,
+        top: parsed.top,
+        interactive: parsed.interactive,
+        bytes: parsed.bytes,
+        export: parsed.export,
+        export_dir: parsed.export_dir,
+    })
+}
+
 fn os_label() -> &'static str {
     match std::env::consts::OS {
         "windows" => "Windows",
@@ -673,6 +721,61 @@ fn flatten(node: &Node, depth: usize, parent: &str, rows: &mut Vec<ReportRow>) {
     }
 }
 
+/// Computed scan statistics for summary / visualization sections.
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+struct ScanStats {
+    total_size: u64,
+    file_count: usize,
+    dir_count: usize,
+    error_count: usize,
+    largest_files: Vec<ReportRow>,
+    largest_dirs: Vec<ReportRow>,
+    by_depth: Vec<(usize, u64)>, // (depth, total_size_at_depth)
+}
+
+/// Compute summary statistics from flattened report rows.
+fn compute_stats(rows: &[ReportRow], total_size: u64) -> ScanStats {
+    let mut stats = ScanStats {
+        total_size,
+        ..Default::default()
+    };
+
+    let mut files: Vec<&ReportRow> = Vec::new();
+    let mut dirs: Vec<&ReportRow> = Vec::new();
+    let mut depth_sizes: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
+
+    for r in rows {
+        match r.kind {
+            NodeKind::File => {
+                stats.file_count += 1;
+                files.push(r);
+            }
+            NodeKind::Dir => {
+                stats.dir_count += 1;
+                dirs.push(r);
+            }
+        }
+        if r.error.is_some() {
+            stats.error_count += 1;
+        }
+        *depth_sizes.entry(r.depth).or_insert(0) += r.size;
+    }
+
+    files.sort_by_key(|a| std::cmp::Reverse(a.size));
+    dirs.sort_by_key(|a| std::cmp::Reverse(a.size));
+
+    stats.largest_files = files.into_iter().take(10).map(|r| (*r).clone()).collect();
+    stats.largest_dirs = dirs.into_iter().take(10).map(|r| (*r).clone()).collect();
+
+    for (d, s) in depth_sizes {
+        stats.by_depth.push((d, s));
+    }
+    stats.by_depth.sort_by_key(|(d, _)| *d);
+
+    stats
+}
+
 fn report_name(fmt: ExportFormat) -> String {
     let ext = match fmt {
         ExportFormat::Txt => "txt",
@@ -689,24 +792,115 @@ fn ensure_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// ASCII bar for visualization (max 40 chars wide).
+fn bar(size: u64, total: u64) -> String {
+    if total == 0 || size == 0 {
+        return String::new();
+    }
+    let width: usize = 40;
+    let len = ((size as f64 / total as f64) * width as f64).round() as usize;
+    let filled = "█".repeat(len.max(1));
+    let empty = "░".repeat(width.saturating_sub(len));
+    format!("{filled}{empty}")
+}
+
+fn percent(size: u64, total: u64) -> String {
+    if total == 0 {
+        return " 0.0%".to_string();
+    }
+    format!("{:>5.1}%", (size as f64 / total as f64) * 100.0)
+}
+
 fn export_txt(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<PathBuf> {
     let name = report_name(ExportFormat::Txt);
     let path = dir.join(&name);
+    let stats = compute_stats(rows, total_size);
     let mut out = String::new();
-    out.push_str("space-rs Disk Usage Report\n");
-    out.push_str("============================\n\n");
-    out.push_str(&format!("Total size: {}\n\n", format_size(total_size, false)));
+
+    // ── Header ──
+    out.push_str("╔════════════════════════════════════════════════════════════════╗\n");
+    out.push_str("║           space-rs — Disk Usage Report                        ║\n");
+    out.push_str("╚════════════════════════════════════════════════════════════════╝\n\n");
+
+    // ── Summary ──
+    out.push_str("┌──────────────────────────────────────────────────────────────┐\n");
+    out.push_str("│ SUMMARY                                                      │\n");
+    out.push_str("├──────────────────────────────────────────────────────────────┤\n");
     out.push_str(&format!(
-        "{:<6} {:<10} {:<6} {}\n",
-        "Depth", "Size", "Type", "Path"
+        "│ Total size      : {:<42}│\n",
+        format_size(total_size, false)
     ));
-    out.push_str(&format!("{:<6} {:<10} {:<6} {}\n", "-".repeat(6), "-".repeat(10), "-".repeat(4), "-".repeat(4)));
+    out.push_str(&format!(
+        "│ Folders         : {:<42}│\n",
+        stats.dir_count
+    ));
+    out.push_str(&format!(
+        "│ Files           : {:<42}│\n",
+        stats.file_count
+    ));
+    if stats.error_count > 0 {
+        out.push_str(&format!(
+            "│ Errors          : {:<42}│\n",
+            stats.error_count
+        ));
+    }
+    out.push_str("└──────────────────────────────────────────────────────────────┘\n\n");
+
+    // ── Top Largest Folders ──
+    if !stats.largest_dirs.is_empty() {
+        out.push_str("┌──────────────────────────────────────────────────────────────┐\n");
+        out.push_str("│ TOP LARGEST FOLDERS                                          │\n");
+        out.push_str("├──────────────────────────────────────────────────────────────┤\n");
+        out.push_str("│ Size          %   Folder                                     │\n");
+        out.push_str("├──────────────────────────────────────────────────────────────┤\n");
+        for r in &stats.largest_dirs {
+            out.push_str(&format!(
+                "│ {:<12} {} {} {}{}\n",
+                format_size(r.size, false),
+                percent(r.size, total_size),
+                bar(r.size, total_size),
+                r.name,
+                if r.symlink { " (symlink)" } else { "" }
+            ));
+        }
+        out.push_str("└──────────────────────────────────────────────────────────────┘\n\n");
+    }
+
+    // ── Top Largest Files ──
+    if !stats.largest_files.is_empty() {
+        out.push_str("┌──────────────────────────────────────────────────────────────┐\n");
+        out.push_str("│ TOP LARGEST FILES                                            │\n");
+        out.push_str("├──────────────────────────────────────────────────────────────┤\n");
+        out.push_str("│ Size          %   File                                       │\n");
+        out.push_str("├──────────────────────────────────────────────────────────────┤\n");
+        for r in &stats.largest_files {
+            out.push_str(&format!(
+                "│ {:<12} {} {} {}{}\n",
+                format_size(r.size, false),
+                percent(r.size, total_size),
+                bar(r.size, total_size),
+                r.name,
+                if r.symlink { " (symlink)" } else { "" }
+            ));
+        }
+        out.push_str("└──────────────────────────────────────────────────────────────┘\n\n");
+    }
+
+    // ── Full Tree ──
+    out.push_str("┌──────────────────────────────────────────────────────────────┐\n");
+    out.push_str("│ FULL SCAN TREE                                               │\n");
+    out.push_str("├──────────────────────────────────────────────────────────────┤\n");
+    out.push_str(&format!(
+        "│ {:<6} {:<12} {:<6} {:<4} {}\n",
+        "Depth", "Size", "Type", " ", "Path"
+    ));
+    out.push_str("├──────────────────────────────────────────────────────────────┤\n");
     for r in rows {
         let kind = if r.kind == NodeKind::Dir { "[D]" } else { "[F]" };
-        let sym = if r.symlink { " (symlink)" } else { "" };
+        let sym = if r.symlink { " ↪" } else { "" };
         let err = r.error.as_ref().map(|e| format!(" [ERROR: {e}]")).unwrap_or_default();
         out.push_str(&format!(
-            "{:<6} {:<10} {:<6} {}{}{}{}\n",
+            "│ {:<6} {:<12} {:<6} {}{}{}{}\n",
             r.depth,
             format_size(r.size, false),
             kind,
@@ -716,6 +910,8 @@ fn export_txt(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pat
             err
         ));
     }
+    out.push_str("└──────────────────────────────────────────────────────────────┘\n");
+
     fs::write(&path, out)?;
     Ok(path)
 }
@@ -723,8 +919,51 @@ fn export_txt(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pat
 fn export_csv(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<PathBuf> {
     let name = report_name(ExportFormat::Csv);
     let path = dir.join(&name);
+    let stats = compute_stats(rows, total_size);
     let mut out = String::new();
-    out.push_str("depth,parent,name,path,type,size_bytes,size_human,symlink,error\n");
+
+    // ── Summary block ──
+    out.push_str("# space-rs Disk Usage Report\n");
+    out.push_str(&format!("# Total size,{}\n", format_size(total_size, false)));
+    out.push_str(&format!("# Folders,{}\n", stats.dir_count));
+    out.push_str(&format!("# Files,{}\n", stats.file_count));
+    if stats.error_count > 0 {
+        out.push_str(&format!("# Errors,{}\n", stats.error_count));
+    }
+    out.push_str("#\n");
+
+    // ── Largest folders ──
+    if !stats.largest_dirs.is_empty() {
+        out.push_str("# TOP LARGEST FOLDERS\n");
+        out.push_str("# size_human,size_bytes,name\n");
+        for r in &stats.largest_dirs {
+            out.push_str(&format!(
+                "# {},{},{}\n",
+                format_size(r.size, false),
+                r.size,
+                r.name.replace('"', "\"\"")
+            ));
+        }
+        out.push_str("#\n");
+    }
+
+    // ── Largest files ──
+    if !stats.largest_files.is_empty() {
+        out.push_str("# TOP LARGEST FILES\n");
+        out.push_str("# size_human,size_bytes,name\n");
+        for r in &stats.largest_files {
+            out.push_str(&format!(
+                "# {},{},{}\n",
+                format_size(r.size, false),
+                r.size,
+                r.name.replace('"', "\"\"")
+            ));
+        }
+        out.push_str("#\n");
+    }
+
+    // ── Detail table ──
+    out.push_str("depth,parent,name,path,type,size_bytes,size_human,pct_of_total,symlink,error\n");
     for r in rows {
         let kind = if r.kind == NodeKind::Dir { "Dir" } else { "File" };
         let sym = if r.symlink { "yes" } else { "no" };
@@ -733,13 +972,15 @@ fn export_csv(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pat
         let name_esc = format!("\"{}\"", r.name.replace('"', "\"\""));
         let parent_esc = format!("\"{}\"", r.parent.replace('"', "\"\""));
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{}\n",
             r.depth, parent_esc, name_esc, path_esc, kind, r.size,
-            format_size(r.size, false), sym, err
+            format_size(r.size, false),
+            percent(r.size, total_size),
+            sym, err
         ));
     }
     out.push_str(&format!(
-        "\nTOTAL,,,,, {}, {},,\n",
+        "\nTOTAL,,,,, {}, {},,,\n",
         total_size,
         format_size(total_size, false)
     ));
@@ -750,10 +991,11 @@ fn export_csv(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pat
 fn export_html(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<PathBuf> {
     let name = report_name(ExportFormat::Html);
     let path = dir.join(&name);
+    let stats = compute_stats(rows, total_size);
 
-    let mut body = String::new();
     let mut file_count = 0usize;
     let mut dir_count = 0usize;
+    let mut body = String::new();
     for r in rows {
         match r.kind {
             NodeKind::Dir => dir_count += 1,
@@ -770,17 +1012,32 @@ fn export_html(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pa
             .map(|e| format!(" <span class='err'>[ERROR: {e}]</span>"))
             .unwrap_or_default();
         let indent = r.depth * 24;
+        let pct = percent(r.size, total_size);
+        let bar_width = if total_size == 0 { 0 } else {
+            ((r.size as f64 / total_size as f64) * 200.0).round() as usize
+        };
+        let bar_html = if bar_width > 0 {
+            format!(
+                "<div class='bar-container'><div class='bar {}' style='width:{}px'></div></div>",
+                if r.kind == NodeKind::Dir { "dir-bar" } else { "file-bar" },
+                bar_width.clamp(1, 200)
+            )
+        } else {
+            String::new()
+        };
         body.push_str(&format!(
             "<tr class='{row_class}'>
                 <td class='depth' style='padding-left:{indent}px'>{icon}</td>
                 <td class='kind'>{kind}</td>
-                <td class='size'>{}</td>
+                <td class='size'><div class='size-wrap'><span class='size-val'>{}</span> <span class='size-pct'>{}</span></div>{}</td>
                 <td class='bytes'>{}</td>
                 <td class='depth'>{}</td>
                 <td class='parent'>{}</td>
                 <td class='path'>{}{}{}</td>
             </tr>",
             format_size(r.size, false),
+            pct,
+            bar_html,
             r.size,
             r.depth,
             r.parent,
@@ -788,6 +1045,50 @@ fn export_html(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pa
             sym,
             err
         ));
+    }
+
+    // ── Top folders HTML ──
+    let mut top_dirs_html = String::new();
+    if !stats.largest_dirs.is_empty() {
+        top_dirs_html.push_str("<div class='top-section'>");
+        top_dirs_html.push_str("<h2>📁 Top Largest Folders</h2>");
+        top_dirs_html.push_str("<table class='top-table'><thead><tr><th>Size</th><th>%</th><th>Folder</th><th>Visual</th></tr></thead><tbody>");
+        for r in &stats.largest_dirs {
+            let pct = percent(r.size, total_size);
+            let bar_width = if total_size == 0 { 0 } else {
+                ((r.size as f64 / total_size as f64) * 200.0).round() as usize
+            };
+            top_dirs_html.push_str(&format!(
+                "<tr><td class='size-val'>{}</td><td class='size-pct'>{}</td><td>{}</td><td><div class='bar-container'><div class='bar dir-bar' style='width:{}px'></div></div></td></tr>",
+                format_size(r.size, false),
+                pct,
+                r.name,
+                bar_width.clamp(1, 200)
+            ));
+        }
+        top_dirs_html.push_str("</tbody></table></div>");
+    }
+
+    // ── Top files HTML ──
+    let mut top_files_html = String::new();
+    if !stats.largest_files.is_empty() {
+        top_files_html.push_str("<div class='top-section'>");
+        top_files_html.push_str("<h2>📄 Top Largest Files</h2>");
+        top_files_html.push_str("<table class='top-table'><thead><tr><th>Size</th><th>%</th><th>File</th><th>Visual</th></tr></thead><tbody>");
+        for r in &stats.largest_files {
+            let pct = percent(r.size, total_size);
+            let bar_width = if total_size == 0 { 0 } else {
+                ((r.size as f64 / total_size as f64) * 200.0).round() as usize
+            };
+            top_files_html.push_str(&format!(
+                "<tr><td class='size-val'>{}</td><td class='size-pct'>{}</td><td>{}</td><td><div class='bar-container'><div class='bar file-bar' style='width:{}px'></div></div></td></tr>",
+                format_size(r.size, false),
+                pct,
+                r.name,
+                bar_width.clamp(1, 200)
+            ));
+        }
+        top_files_html.push_str("</tbody></table></div>");
     }
 
     let html = format!(
@@ -799,70 +1100,127 @@ fn export_html(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pa
 <title>space-rs Disk Usage Report</title>
 <style>
     :root {{
-        --bg: #f5f5f7;
+        --bg: #f8f9fa;
         --card: #ffffff;
-        --text: #1d1d1f;
-        --muted: #86868b;
-        --dir: #007aff;
-        --file: #8e8e93;
-        --border: #d2d2d7;
-        --err: #ff3b30;
+        --text: #1a1a2e;
+        --muted: #6c757d;
+        --dir: #4a90d9;
+        --file: #9aa5b1;
+        --border: #e1e4e8;
+        --err: #e74c3c;
+        --accent: #2ecc71;
     }}
     @media (prefers-color-scheme: dark) {{
-        :root {{ --bg: #1c1c1e; --card: #2c2c2e; --text: #f5f5f7; --muted: #a1a1a6; --dir: #0a84ff; --file: #8e8e93; --border: #3a3a3c; }}
+        :root {{ --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --dir: #3b82f6; --file: #64748b; --border: #334155; --err: #ef4444; --accent: #10b981; }}
     }}
     * {{ box-sizing: border-box; }}
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 24px; }}
-    h1 {{ font-size: 24px; margin: 0 0 8px 0; }}
-    .subtitle {{ color: var(--muted); font-size: 14px; margin-bottom: 24px; }}
-    .summary {{ display: flex; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }}
-    .stat {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; min-width: 150px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }}
-    .stat .label {{ font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }}
-    .stat .value {{ font-size: 28px; font-weight: 700; margin-top: 6px; }}
-    table {{ width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }}
-    th {{ text-align: left; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; padding: 12px 16px; border-bottom: 1px solid var(--border); background: #f2f2f7; }}
-    @media (prefers-color-scheme: dark) {{ th {{ background: #3a3a3c; }} }}
-    td {{ padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 14px; }}
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 32px; line-height: 1.6; }}
+    h1 {{ font-size: 32px; margin: 0 0 8px 0; font-weight: 700; letter-spacing: -0.5px; }}
+    .subtitle {{ color: var(--muted); font-size: 16px; margin-bottom: 32px; }}
+    .header {{ display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 32px; flex-wrap: wrap; gap: 20px; }}
+    .header h1 {{ margin: 0; }}
+    .scan-info {{ color: var(--muted); font-size: 14px; }}
+    .summary {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 32px; }}
+    .stat {{ background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05), 0 2px 4px -1px rgba(0,0,0,0.03); }}
+    .stat .label {{ font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 8px; font-weight: 600; }}
+    .stat .value {{ font-size: 34px; font-weight: 800; margin: 0; letter-spacing: -1px; }}
+    .stat .value.files {{ color: var(--dir); }}
+    .stat .value.dirs {{ color: var(--accent); }}
+    .stat .value.errors {{ color: var(--err); }}
+    h2 {{ font-size: 20px; margin: 0 0 16px 0; color: var(--text); border-left: 4px solid var(--dir); padding-left: 12px; }}
+    table {{ width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }}
+    th {{ text-align: left; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; padding: 16px 20px; border-bottom: 1px solid var(--border); background: #fafafa; font-weight: 600; }}
+    @media (prefers-color-scheme: dark) {{ th {{ background: #2d3748; }} }}
+    td {{ padding: 14px 20px; border-bottom: 1px solid var(--border); font-size: 14px; }}
     tr:last-child td {{ border-bottom: none; }}
-    tr.dir .kind {{ color: var(--dir); font-weight: 600; }}
+    tr:hover {{ background: #f8fafc; }}
+    @media (prefers-color-scheme: dark) {{ tr:hover {{ background: #334155; }} }}
+    tr.dir .kind {{ color: var(--dir); font-weight: 700; }}
     tr.file .kind {{ color: var(--file); }}
-    td.size {{ font-weight: 600; white-space: nowrap; }}
-    td.bytes {{ color: var(--muted); font-size: 12px; font-family: monospace; white-space: nowrap; }}
-    td.depth {{ width: 44px; }}
-    td.kind {{ width: 70px; }}
+    td.size {{ font-weight: 700; white-space: nowrap; }}
+    td.size-val {{ font-size: 16px; font-weight: 800; white-space: nowrap; }}
+    td.size-pct {{ font-size: 12px; color: var(--muted); white-space: nowrap; }}
+    td.bytes {{ color: var(--muted); font-size: 11px; font-family: monospace; white-space: nowrap; }}
+    td.depth {{ width: 48px; color: var(--muted); }}
+    td.kind {{ width: 72px; }}
     td.path {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
     .sym {{ color: var(--muted); font-size: 12px; }}
-    .err {{ color: var(--err); font-size: 12px; font-weight: 600; }}
-    .note {{ margin-top: 20px; font-size: 13px; color: var(--muted); }}
+    .err {{ color: var(--err); font-size: 12px; font-weight: 700; }}
+    .bar-container {{ height: 16px; background: rgba(0,0,0,0.08); border-radius: 8px; overflow: hidden; width: 200px; }}
+    .bar {{ height: 100%; border-radius: 8px; transition: width 0.3s ease; }}
+    .bar.dir-bar {{ background: linear-gradient(90deg, var(--dir), #6fb4e8); }}
+    .bar.file-bar {{ background: linear-gradient(90deg, var(--accent), #5ed9a8); }}
+    @media (prefers-color-scheme: dark) {{
+        .bar-container {{ background: rgba(255,255,255,0.08); }}
+        .bar.dir-bar {{ background: linear-gradient(90deg, #3b82f6, #60a5fa); }}
+        .bar.file-bar {{ background: linear-gradient(90deg, #10b981, #34d399); }}
+    }}
+    .top-section {{ background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; margin-bottom: 24px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }}
+    .top-table {{ width: 100%; border: none; box-shadow: none; }}
+    .top-table th {{ background: transparent; border-bottom: 2px solid var(--border); }}
+    .top-table td {{ font-size: 14px; padding: 12px 16px; }}
+    .top-table tr:hover {{ background: transparent; }}
+    .top-table tr.selected {{ background: #e3f2fd; }}
+    @media (prefers-color-scheme: dark) {{ .top-table tr.selected {{ background: #1e3a8a; }} }}
+    .top-table .size-val {{ font-size: 15px; }}
+    .top-table .size-pct {{ font-size: 11px; }}
+    .note {{ margin-top: 32px; padding: 20px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; color: var(--muted); font-size: 13px; }}
     .note b {{ color: var(--text); }}
+    .section-title {{ font-size: 16px; font-weight: 700; margin: 32px 0 16px 0; color: var(--text); display: flex; align-items: center; gap: 8px; }}
+    .section-title .count {{ color: var(--muted); font-weight: 400; font-size: 13px; }}
+    @media (max-width: 768px) {{
+        body {{ padding: 16px; }}
+        h1 {{ font-size: 24px; }}
+        .summary {{ grid-template-columns: 1fr; }}
+        .stat .value {{ font-size: 24px; }}
+    }}
 </style>
 </head>
 <body>
-<h1>💾 space-rs — Disk Usage Report</h1>
-<p class="subtitle">Generated by space-rs • scanned "{root_name}" • total size {total_size}</p>
+<div class="header">
+    <div>
+        <h1>💾 space-rs — Disk Usage Report</h1>
+        <p class="subtitle">Generated by space-rs • scanned path • total size {total_size}</p>
+    </div>
+    <div class="scan-info">
+        <p><b>Format:</b> HTML</p>
+        <p><b>OS:</b> {os_label}</p>
+    </div>
+</div>
+
 <div class="summary">
     <div class="stat"><div class="label">Total size</div><div class="value">{total_human}</div></div>
-    <div class="stat"><div class="label">Folders</div><div class="value">{dir_count}</div></div>
-    <div class="stat"><div class="label">Files</div><div class="value">{file_count}</div></div>
+    <div class="stat"><div class="label">Folders</div><div class="value dirs">{dir_count}</div></div>
+    <div class="stat"><div class="label">Files</div><div class="value files">{file_count}</div></div>
+    <div class="stat"><div class="label">Errors</div><div class="value errors">{error_count}</div></div>
 </div>
+
+{top_dirs_html}
+{top_files_html}
+
+<h2 class="section-title">📊 Full Scan Tree <span class="count">({row_count} entries)</span></h2>
 <table>
 <thead><tr>
-    <th style="width:44px">Item</th>
-    <th style="width:70px">Type</th>
-    <th style="width:140px">Size</th>
-    <th style="width:120px">Size (bytes)</th>
+    <th style="width:48px">Item</th>
+    <th style="width:72px">Type</th>
+    <th style="width:160px">Size</th>
+    <th style="width:100px">% of Total</th>
+    <th style="width:100px">Size (bytes)</th>
     <th style="width:60px">Depth</th>
     <th>Parent</th>
     <th>Path</th>
 </tr></thead>
 <tbody>{body}</tbody>
 </table>
+
 <p class="note"><b>Tip:</b> Open this file in any browser, then use <b>Print → Save as PDF</b> to create a PDF report. Open the <code>.csv</code> version in Excel and use <b>Save As → Excel Workbook (.xlsx)</b>.</p>
 </body>
 </html>"#,
-        root_name = "root",
         total_size = format_size(total_size, false),
         total_human = format_size(total_size, false),
+        os_label = os_label(),
+        error_count = stats.error_count,
+        row_count = rows.len(),
     );
 
     fs::write(&path, html)?;
