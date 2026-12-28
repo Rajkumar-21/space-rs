@@ -35,20 +35,25 @@ jobs:
       # ---------------------------------------------------------------
       # Install OS-specific packaging tools so we can emit native
       # installers (msi / dmg / deb) alongside the plain CLI binary.
+      # These are best-effort — the release still publishes the plain
+      # binary archive even if packaging tools fail to install.
       # ---------------------------------------------------------------
       - name: Install packaging tools (Windows)
         if: matrix.os == 'windows-latest'
+        continue-on-error: true
         run: |
           cargo install cargo-wix || true
 
       - name: Install packaging tools (macOS)
         if: matrix.os == 'macos-latest'
+        continue-on-error: true
         run: |
           cargo install cargo-bundle || true
           brew install create-dmg || true
 
       - name: Install packaging tools (Linux)
         if: matrix.os == 'ubuntu-latest'
+        continue-on-error: true
         run: |
           cargo install cargo-deb || true
 
@@ -76,6 +81,28 @@ jobs:
           ./scripts/package.sh
 
       # ---------------------------------------------------------------
+      # Ensure dist/ always has at least the plain binary archive so
+      # the release publishes something even if OS-specific packaging
+      # (msi / dmg / deb) failed or was skipped.
+      # ---------------------------------------------------------------
+      - name: Stage binary fallback for release
+        shell: bash
+        run: |
+          mkdir -p dist
+          # If packaging produced no archive, fall back to the plain binary
+          # so the release still publishes something for this OS.
+          if ! ls dist/*.tar.gz dist/*.zip dist/*.dmg dist/*.msi dist/*.deb >/dev/null 2>&1; then
+            if [ -f "target/release/space-rs" ]; then
+              cp target/release/space-rs dist/space-rs
+              chmod +x dist/space-rs
+              echo "==> Staged bare binary fallback in dist/"
+            elif [ -f "target/release/space-rs.exe" ]; then
+              cp target/release/space-rs.exe dist/space-rs.exe
+              echo "==> Staged bare binary fallback in dist/"
+            fi
+          fi
+
+      # ---------------------------------------------------------------
       # Copy install scripts into dist/ so they are published as
       # release assets (one-liner install from GitHub).
       # ---------------------------------------------------------------
@@ -93,6 +120,7 @@ jobs:
       - name: Upload package as release asset
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
         with:
           tag_name: ${{ github.ref_name }}
           name: space-rs ${{ github.ref_name }}

@@ -126,8 +126,13 @@ curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/inst
 Install a specific version:
 
 ```bash
-curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.3/install.sh | bash
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.3.2/install.sh | bash
 ```
+
+> **Note:** `releases/latest/download` serves the last *published* release, not the newest tag. If you've just pushed a tag and the GitHub Actions build hasn't published the release yet (or you want the script exactly as it is on `master`), pull it straight from the source instead:
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/Rajkumar-21/space-rs/master/scripts/install.sh | bash
+> ```
 
 ### Windows (PowerShell)
 
@@ -138,8 +143,13 @@ iwr -useb https://github.com/Rajkumar-21/space-rs/releases/latest/download/insta
 Install a specific version:
 
 ```powershell
-iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.2.2/install.ps1 | iex
+iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.3.2/install.ps1 | iex
 ```
+
+> **Note:** `releases/latest/download` serves the last *published* release, not the newest tag. If you've just pushed a tag and the GitHub Actions build hasn't published the release yet (or you want the script exactly as it is on `master`), pull it straight from the source instead:
+> ```powershell
+> iwr -useb https://raw.githubusercontent.com/Rajkumar-21/space-rs/master/scripts/install.ps1 | iex
+> ```
 
 ### What the installer does
 
@@ -158,6 +168,26 @@ space-rs ~/Downloads          # scan a directory
 space-rs -i                   # interactive drill-down TUI
 space-rs --export html        # export a detailed report
 ```
+
+### Upgrading an existing installation
+
+Re-running the same install command **automatically upgrades** space-rs:
+
+- If the same version is already installed, it skips the install (no-op).
+- If a newer version is available, it backs up the old binary to `space-rs.bak.<timestamp>` (or `.exe` on Windows) before overwriting it with the new version.
+- Your PATH is already configured, so the new binary is available immediately after the upgrade completes.
+
+Example:
+
+```bash
+# On Linux/macOS
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.sh | bash
+
+# On Windows (PowerShell)
+iwr -useb https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.ps1 | iex
+```
+
+Both scripts detect your OS, install Rust if missing, build from source, and install the binary — all in one command.
 
 ## Building packages yourself
 
