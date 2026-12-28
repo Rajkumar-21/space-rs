@@ -111,22 +111,63 @@ The OS is detected at startup via `std::env::consts::OS` and reported on stderr:
   `-a`; reparse points/symlinks reported but not followed.
 - **macOS / Linux**: names starting with `.` hidden unless `-a`; symlinks not followed.
 
-## Shipping to machines without Rust
+## Installing on machines without Rust
 
-Use the packaging script to build a standalone archive (the target machine does
-not need Rust or a compiler):
+You do **not** need Rust or a compiler on the target machine. Install directly
+from GitHub with a one-liner:
+
+### Linux / macOS (bash)
+
+```bash
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.sh | sh
+```
+
+Install a specific version:
+
+```bash
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.1.3/install.sh | sh -s -- v0.1.3
+```
+
+### Windows (PowerShell)
+
+```powershell
+iwr -useb https://github.com/Rajkumar-21/space-rs/releases/latest/download/install.ps1 | iex
+```
+
+Install a specific version:
+
+```powershell
+iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.1.3/install.ps1 | iex -v v0.1.3
+```
+
+### What the installer does
+
+- Detects your OS (Linux, macOS, Windows) and architecture (x86_64, arm64)
+- Downloads the correct release asset from GitHub
+- Installs `space-rs` to a system directory (`/usr/local/bin` or `C:\Program Files\space-rs`)
+- Adds the install directory to your PATH
+- Verifies the installation by running `space-rs --version`
+
+After installation, restart your terminal and run:
+
+```bash
+space-rs ~/Downloads          # scan a directory
+space-rs -i                   # interactive drill-down TUI
+space-rs --export html        # export a detailed report
+```
+
+## Building packages yourself
+
+If you want to build the packages from source instead of downloading:
 
 ```bash
 # macOS / Linux
 chmod +x scripts/package.sh
-./scripts/package.sh          # → dist/space-rs-<version>-macos.tar.gz (or .tar.gz on Linux)
+./scripts/package.sh          # → dist/space-rs-<version>-macos.tar.gz + .dmg / .deb
 
 # Windows (PowerShell)
-.\scripts\package.ps1         # → dist/space-rs-<version>-windows.zip
+.\scripts\package.ps1         # → dist/space-rs-<version>-windows.zip + .msi
 ```
-
-The archive contains just the `space-rs` binary (+ README). Unpack and run it
-directly.
 
 ### Platform-specific installers
 

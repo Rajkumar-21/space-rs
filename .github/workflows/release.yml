@@ -71,6 +71,17 @@ jobs:
           ./scripts/package.sh
 
       # ---------------------------------------------------------------
+      # Copy install scripts into dist/ so they are published as
+      # release assets (one-liner install from GitHub).
+      # ---------------------------------------------------------------
+      - name: Stage install scripts
+        run: |
+          mkdir -p dist
+          cp scripts/install.sh dist/install.sh
+          cp scripts/install.ps1 dist/install.ps1
+          chmod +x dist/install.sh
+
+      # ---------------------------------------------------------------
       # Publish everything to the GitHub Release.
       # ---------------------------------------------------------------
       - name: Upload package as release asset
