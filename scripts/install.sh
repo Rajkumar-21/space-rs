@@ -91,6 +91,19 @@ if [ ! -f "$RELEASE_BIN" ]; then
   fail "built binary not found at $RELEASE_BIN"
 fi
 
+# Get the version of the newly built binary.
+NEW_VER="$("$RELEASE_BIN" --version 2>/dev/null | sed 's/.* //')"
+if [ -z "$NEW_VER" ]; then
+  NEW_VER="unknown"
+fi
+
+# Check for an existing installation.
+EXISTING_VER=""
+if command -v "$BIN_NAME" >/dev/null 2>&1; then
+  EXISTING_VER="$("$BIN_NAME" --version 2>/dev/null | sed 's/.* //')"
+  [ -z "$EXISTING_VER" ] && EXISTING_VER="unknown"
+fi
+
 echo ""
 echo "==> Installing to $INSTALL_DIR..."
 
@@ -102,12 +115,37 @@ if [ ! -d "$INSTALL_DIR" ]; then
   fi
 fi
 
-if [ "$(id -u)" -eq 0 ]; then
-  cp "$RELEASE_BIN" "$INSTALL_DIR/$BIN_NAME"
-  chmod +x "$INSTALL_DIR/$BIN_NAME"
+# Handle install vs upgrade.
+if [ -n "$EXISTING_VER" ] && [ "$EXISTING_VER" != "unknown" ]; then
+  if [ "$EXISTING_VER" = "$NEW_VER" ]; then
+    echo "    space-rs $EXISTING_VER is already installed — skipping (same version)."
+    SKIP_INSTALL=1
+  else
+    echo "    Upgrading space-rs: $EXISTING_VER → $NEW_VER"
+    # Back up the old binary before overwriting.
+    TS="$(date +%Y%m%d-%H%M%S)"
+    BACKUP="$INSTALL_DIR/$BIN_NAME.bak.$TS"
+    if [ "$(id -u)" -eq 0 ]; then
+      cp "$INSTALL_DIR/$BIN_NAME" "$BACKUP" 2>/dev/null || true
+      chmod +x "$BACKUP" 2>/dev/null || true
+    else
+      sudo cp "$INSTALL_DIR/$BIN_NAME" "$BACKUP" 2>/dev/null || true
+      sudo chmod +x "$BACKUP" 2>/dev/null || true
+    fi
+    echo "    Old binary backed up to: $BACKUP"
+  fi
 else
-  sudo cp "$RELEASE_BIN" "$INSTALL_DIR/$BIN_NAME" || fail "cannot copy to $INSTALL_DIR"
-  sudo chmod +x "$INSTALL_DIR/$BIN_NAME" || fail "cannot chmod"
+  echo "    Installing space-rs $NEW_VER (fresh install)."
+fi
+
+if [ -z "$SKIP_INSTALL" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    cp "$RELEASE_BIN" "$INSTALL_DIR/$BIN_NAME"
+    chmod +x "$INSTALL_DIR/$BIN_NAME"
+  else
+    sudo cp "$RELEASE_BIN" "$INSTALL_DIR/$BIN_NAME" || fail "cannot copy to $INSTALL_DIR"
+    sudo chmod +x "$INSTALL_DIR/$BIN_NAME" || fail "cannot chmod"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -116,7 +154,13 @@ fi
 echo ""
 echo "==> Verifying..."
 export PATH="$INSTALL_DIR:$PATH"
-if command -v "$BIN_NAME" >/dev/null 2>&1; then
+if [ -n "$SKIP_INSTALL" ]; then
+  echo ""
+  echo "============================================================"
+  echo "  ✓ space-rs $EXISTING_VER already installed (no change needed)."
+  echo "  Location: $INSTALL_DIR/$BIN_NAME"
+  echo "============================================================"
+elif command -v "$BIN_NAME" >/dev/null 2>&1; then
   INSTALLED_VER="$("$BIN_NAME" --version 2>/dev/null || echo "unknown")"
   echo ""
   echo "============================================================"

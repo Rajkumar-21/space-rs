@@ -107,6 +107,26 @@ if (-not (Test-Path $RELEASE_BIN)) {
     exit 1
 }
 
+# Get the version of the newly built binary.
+try {
+    $NEW_VER = (& $RELEASE_BIN --version 2>$null | Select-Object -First 1).ToString().Trim()
+    if (-not $NEW_VER) { $NEW_VER = "unknown" }
+} catch {
+    $NEW_VER = "unknown"
+}
+
+# Check for an existing installation.
+$EXISTING_VER = ""
+$DEST_EXE = Join-Path $INSTALL_DIR "${BIN_NAME}.exe"
+if (Test-Path $DEST_EXE) {
+    try {
+        $EXISTING_VER = (& $DEST_EXE --version 2>$null | Select-Object -First 1).ToString().Trim()
+        if (-not $EXISTING_VER) { $EXISTING_VER = "unknown" }
+    } catch {
+        $EXISTING_VER = "unknown"
+    }
+}
+
 Write-Host ""
 Write-Host "==> Installing to $INSTALL_DIR..." -ForegroundColor Cyan
 
@@ -114,8 +134,31 @@ if (-not (Test-Path $INSTALL_DIR)) {
     New-Item -ItemType Directory -Path $INSTALL_DIR -Force | Out-Null
 }
 
-$DEST_EXE = Join-Path $INSTALL_DIR "${BIN_NAME}.exe"
-Copy-Item -Path $RELEASE_BIN -Destination $DEST_EXE -Force
+# Handle install vs upgrade.
+$SKIP_INSTALL = $false
+if ($EXISTING_VER -and $EXISTING_VER -ne "unknown") {
+    if ($EXISTING_VER -eq $NEW_VER) {
+        Write-Host "    space-rs $EXISTING_VER is already installed — skipping (same version)." -ForegroundColor Yellow
+        $SKIP_INSTALL = $true
+    } else {
+        Write-Host "    Upgrading space-rs: $EXISTING_VER → $NEW_VER" -ForegroundColor Cyan
+        # Back up the old binary before overwriting.
+        $TS = Get-Date -Format "yyyyMMdd-HHmmss"
+        $BACKUP = Join-Path $INSTALL_DIR "${BIN_NAME}.bak.$TS.exe"
+        try {
+            Copy-Item -Path $DEST_EXE -Destination $BACKUP -Force -ErrorAction Stop
+            Write-Host "    Old binary backed up to: $BACKUP" -ForegroundColor Green
+        } catch {
+            Write-Host "    Warning: could not back up old binary: $_" -ForegroundColor Yellow
+        }
+    }
+} else {
+    Write-Host "    Installing space-rs $NEW_VER (fresh install)." -ForegroundColor Cyan
+}
+
+if (-not $SKIP_INSTALL) {
+    Copy-Item -Path $RELEASE_BIN -Destination $DEST_EXE -Force
+}
 
 # ---------------------------------------------------------------------------
 # 5. Add to PATH (user level)
@@ -138,23 +181,29 @@ if ($pathEntries -notcontains $INSTALL_DIR) {
 Write-Host ""
 Write-Host "==> Verifying installation..." -ForegroundColor Cyan
 
-try {
-    $installedVer = & $DEST_EXE --version 2>$null
-    if (-not $installedVer) { $installedVer = "unknown" }
+if ($SKIP_INSTALL) {
     Write-Host ""
     Write-Host "============================================================" -ForegroundColor Green
-    Write-Host "  ✓ space-rs $installedVer installed successfully!" -ForegroundColor Green
+    Write-Host "  ✓ space-rs $EXISTING_VER already installed (no change needed)." -ForegroundColor Green
     Write-Host "  Location: $DEST_EXE" -ForegroundColor Green
     Write-Host "============================================================" -ForegroundColor Green
-    echo ""
-    echo "Usage:"
-    echo "  space-rs [PATH]           # scan a directory"
-    echo "  space-rs -i               # interactive drill-down TUI"
-    echo "  space-rs --export html    # export a detailed report"
-} catch {
-    Write-Host ""
-    Write-Host "✓ space-rs installed to $DEST_EXE" -ForegroundColor Green
-    Write-Host "   Run: & '$DEST_EXE' [PATH]" -ForegroundColor Green
-} finally {
-    Remove-Item -Recurse -Force $TEMP_DIR -ErrorAction SilentlyContinue
+} else {
+    try {
+        $installedVer = & $DEST_EXE --version 2>$null | Select-Object -First 1
+        if (-not $installedVer) { $installedVer = "unknown" }
+        Write-Host ""
+        Write-Host "============================================================" -ForegroundColor Green
+        Write-Host "  ✓ space-rs $installedVer installed successfully!" -ForegroundColor Green
+        Write-Host "  Location: $DEST_EXE" -ForegroundColor Green
+        Write-Host "============================================================" -ForegroundColor Green
+        echo ""
+        echo "Usage:"
+        echo "  space-rs [PATH]           # scan a directory"
+        echo "  space-rs -i               # interactive drill-down TUI"
+        echo "  space-rs --export html    # export a detailed report"
+    } catch {
+        Write-Host ""
+        Write-Host "✓ space-rs installed to $DEST_EXE" -ForegroundColor Green
+        Write-Host "   Run: & '$DEST_EXE' [PATH]" -ForegroundColor Green
+    }
 }
