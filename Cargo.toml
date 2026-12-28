@@ -1,0 +1,18 @@
+[package]
+name = "space-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform disk-usage explorer (Space Sniffer style): list file/folder sizes and drill down"
+
+[[bin]]
+name = "space-rs"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+humansize = "2"
+crossterm = "0.28"
+ratatui = "0.28"
+
+[profile.release]
+opt-level = 3

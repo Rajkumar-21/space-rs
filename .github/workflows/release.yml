@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --bin space-rs
+
+      - name: Package (OS-specific app format)
+        shell: bash
+        run: |
+          chmod +x scripts/package.sh
+          ./scripts/package.sh
+        if: matrix.os != 'windows-latest'
+
+      - name: Package on Windows (PowerShell)
+        shell: pwsh
+        run: .\scripts\package.ps1
+        if: matrix.os == 'windows-latest'
+
+      - name: Upload package as release asset
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          tag_name: ${{ github.ref }}
+          name: space-rs ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          files: dist/*

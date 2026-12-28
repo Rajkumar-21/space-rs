@@ -1,0 +1,139 @@
+# space-rs
+
+A small, cross-platform disk-usage explorer in the style of **Space Sniffer**:
+scan a folder, see the size of every file and subdirectory, **drill down**
+interactively, and export a detailed, non-technical-friendly report.
+
+Auto-detects the OS (Windows / macOS / Linux) and handles each correctly —
+including Windows long paths (`\\?\` prefix) and hidden files
+(dotfiles on Unix; `FILE_ATTRIBUTE_HIDDEN` on Windows).
+
+```text
+space-rs: scanning on macOS → .
+└── [D] 111.87 MiB .
+    ├── [D] 111.84 MiB target
+    │   ├── [D] 111.84 MiB release
+    │   └── [F] 177 B     CACHEDIR.TAG
+    ├── [F] 19.46 KiB Cargo.lock
+    ├── [D] 16.25 KiB src
+    │   └── [F] 16.16 KiB main.rs
+    └── [F] 372 B         Cargo.toml
+
+Total: 111.87 MiB  (117305168 bytes)
+```
+
+## Build
+
+```bash
+cargo build --release
+./target/release/space-rs [PATH]
+```
+
+Or install into `~/.cargo/bin`:
+
+```bash
+cargo install --path .
+```
+
+## Usage
+
+```bash
+space-rs [PATH]                          # scan PATH (default: current directory)
+space-rs ~/Downloads -d 1                # max display depth 1 (sizes stay fully recursive)
+space-rs . -a -t 10                      # include hidden files, top 10 entries per folder
+space-rs . -i                            # interactive drill-down (TUI)
+space-rs . --bytes                       # print sizes in bytes
+space-rs . --export html                 # export a detailed report (txt / csv / html)
+space-rs . --export csv --export-dir ./reports
+```
+
+| Option | Meaning |
+| ------ | ------- |
+| `PATH` | Directory to scan (default: `.`) |
+| `-a, --all` | Show hidden files |
+| `-d, --max-depth N` | Show at most N levels of the tree |
+| `-t, --top N` | Show only the N largest entries per directory |
+| `-i, --interactive` | Terminal UI: descend into folders and climb back out |
+| `--bytes` | Print sizes in bytes instead of human-readable form |
+| `--export FORMAT` | Export a report: `txt`, `csv`, or `html` |
+| `--export-dir DIR` | Where to write the report (default: `.`) |
+
+### Exporting a report (for non-technical recipients)
+
+The exported report lists every file and folder with size, depth, parent path,
+and any errors — ideal for sharing disk-usage details.
+
+- **txt** — plain, readable report.
+- **csv** — opens directly in Excel; use **Save As → Excel Workbook (.xlsx)**.
+- **html** — a styled, printable page; open in a browser and use **Print → Save as PDF**.
+
+PDF and XLSX are produced this way (browser print-to-PDF, Excel Save-As) so no
+extra Rust dependencies are needed and the report stays lightweight.
+
+## Interactive mode (`-i`)
+
+Requires a real terminal (stdin and stdout must be a TTY).
+
+| Key | Action |
+| --- | ------ |
+| `↑`/`↓` or `j`/`k` | Move selection |
+| `Enter` | Drill down into the selected folder |
+| `Backspace` / `←` | Go back to the parent folder |
+| `g` / `G` | Jump to top / bottom of the list |
+| `q` / `Esc` | Quit |
+
+Entries are sorted by size; directories marked `[D]` and files `[F]`; symlinks
+are shown but never followed (prevents double counting and cycles). Unreadable
+items show an `[ERROR: …]` note instead of aborting the scan.
+
+## OS behavior
+
+The OS is detected at startup via `std::env::consts::OS` and reported on stderr:
+
+- **Windows**: long paths handled via `\\?\` prefix; hidden attribute honored with
+  `-a`; reparse points/symlinks reported but not followed.
+- **macOS / Linux**: names starting with `.` hidden unless `-a`; symlinks not followed.
+
+## Shipping to machines without Rust
+
+Use the packaging script to build a standalone archive (the target machine does
+not need Rust or a compiler):
+
+```bash
+# macOS / Linux
+chmod +x scripts/package.sh
+./scripts/package.sh          # → dist/space-rs-<version>-macos.tar.gz (or .tar.gz on Linux)
+
+# Windows (PowerShell)
+.\scripts\package.ps1         # → dist/space-rs-<version>-windows.zip
+```
+
+The archive contains just the `space-rs` binary (+ README). Unpack and run it
+directly.
+
+### Platform-specific installers
+
+| Target | Binary | Installer option |
+| ------ | ------ | ---------------- |
+| Windows | `space-rs.exe` (cross-compile with `x86_64-pc-windows-gnu`) | `cargo install cargo-wix && cargo wix` → `.msi` |
+| macOS | `space-rs` | `cargo install cargo-bundle && cargo bundle` → `.app` / `.dmg` (sign & notarize for Gatekeeper) |
+| Linux | `space-rs` | `cargo install cargo-deb && cargo deb` → `.deb` (or ship the tar.gz) |
+
+Cross-compile examples (run on any host with `rustup`):
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu   # Windows .exe
+rustup target add x86_64-unknown-linux-gnu             # Linux
+cargo build --release --target x86_64-unknown-linux-gnu
+```
+
+## Notes
+
+- Sizes are **apparent sizes** (sum of file lengths), recursively summed — like a file manager, not disk-block usage. Hard-linked files are counted once per path.
+- Symlinks are never followed, so no double counting or cycles, even on Windows server shares.
+- Permission errors are reported per entry and the scan continues.
+
+## License
+
+MIT (the tool); matches the `humansize` dependency terms.
