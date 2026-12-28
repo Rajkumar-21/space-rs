@@ -25,18 +25,51 @@ jobs:
       - name: Build release binary
         run: cargo build --release --bin space-rs
 
-      - name: Package (OS-specific app format)
+      # ---------------------------------------------------------------
+      # Install OS-specific packaging tools so we can emit native
+      # installers (msi / dmg / deb) alongside the plain CLI binary.
+      # ---------------------------------------------------------------
+      - name: Install packaging tools (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          cargo install cargo-wix || true
+
+      - name: Install packaging tools (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          cargo install cargo-bundle || true
+          brew install create-dmg || true
+
+      - name: Install packaging tools (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo install cargo-deb || true
+
+      # ---------------------------------------------------------------
+      # Package into OS-specific distributable formats.
+      # ---------------------------------------------------------------
+      - name: Package (Windows) — .zip + .msi
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: .\scripts\package.ps1
+
+      - name: Package (macOS) — .tar.gz + .app + .dmg
+        if: matrix.os == 'macos-latest'
         shell: bash
         run: |
           chmod +x scripts/package.sh
           ./scripts/package.sh
-        if: matrix.os != 'windows-latest'
 
-      - name: Package on Windows (PowerShell)
-        shell: pwsh
-        run: .\scripts\package.ps1
-        if: matrix.os == 'windows-latest'
+      - name: Package (Linux) — .tar.gz + .deb
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          chmod +x scripts/package.sh
+          ./scripts/package.sh
 
+      # ---------------------------------------------------------------
+      # Publish everything to the GitHub Release.
+      # ---------------------------------------------------------------
       - name: Upload package as release asset
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')

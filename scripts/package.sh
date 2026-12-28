@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
-# package.sh — Build space-rs into a distributable, OS-specific package.
+# package.sh — Build space-rs into OS-specific distributable packages.
 #
 # Auto-detects the host OS and produces the native app format for it:
-#   macOS  -> .tar.gz  (+ .app bundle via cargo-bundle if available)
-#   Windows-> .zip     (.exe  + .msi via cargo-wix if available)
-#   Linux  -> .tar.gz  (+ .deb via cargo-deb if available)
+#   macOS  -> .tar.gz (CLI)  +  .app bundle  +  .dmg installer
+#   Windows-> .zip  (CLI .exe)  +  .msi installer  (handled by package.ps1)
+#   Linux  -> .tar.gz (CLI)  +  .deb package
 #
 # Target machines do NOT need Rust or a compiler installed — just unpack
-# and run the `space-rs` binary.
+# and run the `space-rs` binary (or run the installer).
 #
 set -euo pipefail
 
@@ -44,62 +44,91 @@ cp "$RELEASE_BIN" "$PKG_ROOT/$BIN_WITH_EXT"
 cp README.md "$PKG_ROOT/"
 chmod +x "$PKG_ROOT/$BIN_WITH_EXT"
 
-# ---------------------------------------------------------------------------
-# OS-specific app format
-# ---------------------------------------------------------------------------
+mkdir -p "$DIST_DIR"
+
+# ---------------------------------------------------------------
+# Helper: create a tar.gz or zip archive from a directory.
+# ---------------------------------------------------------------
 make_archive() {
-  local archive_name="$1"   # e.g. space-rs-0.1.0-macos.tar.gz
-  local src_dir="$2"        # directory to archive
-  local out_dir="$3"
+  local archive_name="$1"
+  local src_dir="$2"
+  local base_dir
+  base_dir=$(dirname "$src_dir")
+  local base_name
+  base_name=$(basename "$src_dir")
   case "$archive_name" in
     *.zip)
-      (cd "$src_dir/.." && zip -r "$archive_name" "$(basename "$src_dir")" >/dev/null)
-      cp "$src_dir/../$archive_name" "$out_dir/"
+      (cd "$base_dir" && zip -r "$archive_name" "$base_name" >/dev/null)
+      cp "$base_dir/$archive_name" "$DIST_DIR/"
       ;;
     *.tar.gz|*.tgz)
-      (cd "$src_dir/.." && tar czf "$archive_name" "$(basename "$src_dir")")
-      cp "$src_dir/../$archive_name" "$out_dir/"
+      (cd "$base_dir" && tar czf "$archive_name" "$base_name")
+      cp "$base_dir/$archive_name" "$DIST_DIR/"
       ;;
   esac
 }
 
-mkdir -p "$DIST_DIR"
-
-if command -v cargo-bundle >/dev/null 2>&1 && [ "$OS_LABEL" = "macos" ]; then
-  echo "==> cargo-bundle found: building .app bundle..."
-  "$CARGO" bundle --release 2>/dev/null || true
-  # cargo-bundle outputs to target/release/bundle/macos/space-rs.app
-  APP_DIR="target/release/bundle/macos/$BIN_NAME.app"
-  if [ -d "$APP_DIR" ]; then
-    echo "==> Packaging .app into $PKG_NAME.tar.gz..."
-    (cd "$PKG_ROOT/.." && tar czf "$PKG_NAME.tar.gz" -C target/release/bundle/macos "$BIN_NAME.app")
-    cp "$PKG_ROOT/../$PKG_NAME.tar.gz" "$DIST_DIR/"
-  fi
-fi
-
-if command -v cargo-wix >/dev/null 2>&1 && [ "$OS_LABEL" = "windows" ]; then
-  echo "==> cargo-wix found: building .msi installer..."
-  "$CARGO" wix 2>/dev/null || true
-  MSI=$(find target -name "*.msi" -newer "$RELEASE_BIN" 2>/dev/null | head -1 || true)
-  if [ -n "$MSI" ]; then
-    echo "==> MSI built: $MSI"
-    cp "$MSI" "$DIST_DIR/"
-  fi
-fi
-
-if command -v cargo-deb >/dev/null 2>&1 && [ "$OS_LABEL" = "linux" ]; then
-  echo "==> cargo-deb found: building .deb package..."
-  "$CARGO" deb 2>/dev/null || true
-  DEB=$(find target/debian -name "*.deb" -newer "$RELEASE_BIN" 2>/dev/null | head -1 || true)
-  if [ -n "$DEB" ]; then
-    echo "==> DEB built: $DEB"
-    cp "$DEB" "$DIST_DIR/"
-  fi
-fi
-
-# Always also produce a plain binary archive (works everywhere).
+# ---------------------------------------------------------------
+# 1. Always produce a plain binary archive (works everywhere).
+# ---------------------------------------------------------------
 echo "==> Creating $PKG_NAME.$PRIMARY_EXT..."
-make_archive "$PKG_NAME.$PRIMARY_EXT" "$PKG_ROOT" "$DIST_DIR"
+make_archive "$PKG_NAME.$PRIMARY_EXT" "$PKG_ROOT"
+
+# ---------------------------------------------------------------
+# 2. OS-specific native installers.
+# ---------------------------------------------------------------
+if [ "$OS_LABEL" = "macos" ]; then
+  # --- .app bundle via cargo-bundle ---
+  if command -v cargo-bundle >/dev/null 2>&1; then
+    echo "==> cargo-bundle found: building .app bundle..."
+    "$CARGO" bundle --release 2>/dev/null || true
+    APP_DIR="target/release/bundle/macos/$BIN_NAME.app"
+    if [ -d "$APP_DIR" ]; then
+      echo "==> Packaging .app into $PKG_NAME.app.tar.gz..."
+      (cd "$PKG_ROOT/.." && tar czf "$PKG_NAME.app.tar.gz" -C target/release/bundle/macos "$BIN_NAME.app")
+      cp "$PKG_ROOT/../$PKG_NAME.app.tar.gz" "$DIST_DIR/"
+
+      # --- .dmg installer via create-dmg ---
+      if command -v create-dmg >/dev/null 2>&1; then
+        echo "==> create-dmg found: building .dmg installer..."
+        DMG_NAME="$PKG_NAME.dmg"
+        create-dmg \
+          --volname "space-rs $VERSION" \
+          --volicon "$APP_DIR/Contents/Resources/$BIN_NAME.icns" 2>/dev/null || true \
+          --window-pos 200 120 \
+          --window-size 600 300 \
+          --icon-size 100 \
+          --icon "$BIN_NAME.app" 100 120 \
+          --hide-extension "$BIN_NAME.app" \
+          --app-drop-link 450 120 \
+          "$DIST_DIR/$DMG_NAME" \
+          "$APP_DIR" 2>/dev/null || true
+        if [ -f "$DIST_DIR/$DMG_NAME" ]; then
+          echo "==> DMG created: $DMG_NAME"
+        fi
+      else
+        echo "==> create-dmg not found: skipping .dmg (install brew install create-dmg)"
+      fi
+    fi
+  else
+    echo "==> cargo-bundle not found: skipping .app/.dmg (cargo install cargo-bundle)"
+  fi
+fi
+
+if [ "$OS_LABEL" = "linux" ]; then
+  # --- .deb package via cargo-deb ---
+  if command -v cargo-deb >/dev/null 2>&1; then
+    echo "==> cargo-deb found: building .deb package..."
+    "$CARGO" deb 2>/dev/null || true
+    DEB=$(find target/debian -name "*.deb" -newer "$RELEASE_BIN" 2>/dev/null | head -1 || true)
+    if [ -n "$DEB" ]; then
+      echo "==> DEB built: $DEB"
+      cp "$DEB" "$DIST_DIR/"
+    fi
+  else
+    echo "==> cargo-deb not found: skipping .deb (cargo install cargo-deb)"
+  fi
+fi
 
 rm -rf "$STAGE"
 
@@ -112,6 +141,7 @@ case "$OS_LABEL" in
   macos)
     echo "  tar xzf space-rs-$VERSION-macos.tar.gz"
     echo "  ./space-rs ~/Downloads"
+    echo "  Or open space-rs-$VERSION.dmg and drag space-rs.app to Applications"
     ;;
   windows)
     echo "  Unzip space-rs-$VERSION-windows.zip"
@@ -120,11 +150,12 @@ case "$OS_LABEL" in
   linux)
     echo "  tar xzf space-rs-$VERSION-linux.tar.gz"
     echo "  ./space-rs ~/Downloads"
+    echo "  Or install the .deb: sudo dpkg -i space-rs-$VERSION-linux.deb"
     ;;
 esac
 echo
 echo "Cross-compile for other OSes (run on any host with rustup):"
 echo "  rustup target add x86_64-pc-windows-gnu   # Windows .exe"
 echo "  cargo build --release --target x86_64-pc-windows-gnu"
-echo "  rustup target add x86_64-unknown-linux-gnu"
+echo "  rustup target add x86_64-unknown-linux-gnu             # Linux"
 echo "  cargo build --release --target x86_64-unknown-linux-gnu"

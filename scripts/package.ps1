@@ -1,5 +1,6 @@
 # package.ps1 — Build space-rs into a distributable package on Windows.
 # Produces dist/space-rs-<version>-windows.zip containing space-rs.exe + README.
+# If cargo-wix is installed, also builds an .msi installer.
 # Target machines do NOT need Rust installed.
 #
 # To build an MSI installer:  cargo install cargo-wix  ->  cargo wix
@@ -13,8 +14,7 @@ Push-Location (Split-Path -Parent $PSScriptRoot)
 $CARGO = if (Get-Command cargo -ErrorAction SilentlyContinue) { "cargo" } else { "cargo.exe" }
 $BIN_NAME = "space-rs"
 $DIST_DIR = "dist"
-$VERSION = (& $CARGO pkgid 2>$null | Select-String -Pattern '#([0-9][^ ]*)' | ForEach-Object { $_.Matches.Groups[1].Value } | Select-Object -First 1)
-if (-not $VERSION) { $VERSION = (Select-String -Path Cargo.toml -Pattern '^version\s*=' | ForEach-Object { $_.Line -replace '.*=\s*"([^"]*)".*', '$1' } | Select-Object -First 1) }
+$VERSION = (Select-String -Path Cargo.toml -Pattern '^version\s*=' | ForEach-Object { $_.Line -replace '.*=\s*"([^"]*)".*', '$1' } | Select-Object -First 1)
 $RELEASE_BIN = "target/release/$BIN_NAME.exe"
 
 Write-Host "==> Version: $VERSION"
@@ -37,13 +37,29 @@ Compress-Archive -Path (Join-Path $STAGE $PKG_NAME) -DestinationPath $ARCHIVE -F
 
 Remove-Item -Recurse -Force $STAGE
 
-Write-Host "`n==> Done: $ARCHIVE"
+# ---------------------------------------------------------------
+# Build .msi installer if cargo-wix is available.
+# ---------------------------------------------------------------
+if (Get-Command cargo-wix -ErrorAction SilentlyContinue) {
+    Write-Host "==> cargo-wix found: building .msi installer..."
+    & $CARGO wix 2>$null || true
+    $MSI = Get-ChildItem -Path target -Filter "*.msi" -Recurse | Where-Object { $_.LastWriteTime -gt (Get-Item $RELEASE_BIN).LastWriteTime } | Select-Object -First 1
+    if ($MSI) {
+        Copy-Item $MSI.FullName (Join-Path (Resolve-Path $DIST_DIR) $MSI.Name)
+        Write-Host "==> MSI created: $($MSI.Name)"
+    }
+} else {
+    Write-Host "==> cargo-wix not found: skipping .msi (cargo install cargo-wix)"
+}
+
+Write-Host "`n==> Done. Packages in $DIST_DIR/:"
+Get-ChildItem -Path $DIST_DIR | ForEach-Object { Write-Host "  $($_.Name)" }
+
 Write-Host "`nUsage on the target machine (no Rust needed):"
-Write-Host "  Unzip, then run:  space-rs.exe C:\Users\You\Downloads"
+Write-Host "  Unzip space-rs-$VERSION-windows.zip"
+Write-Host "  space-rs.exe C:\Users\You\Downloads"
 Write-Host ""
-Write-Host "To build an .msi installer:"
-Write-Host "  cargo install cargo-wix"
-Write-Host "  cargo wix"
+Write-Host "Or install the .msi: space-rs-$VERSION-windows.msi"
 Write-Host ""
 Write-Host "Cross-compile Windows from macOS/Linux:"
 Write-Host "  rustup target add x86_64-pc-windows-gnu"
