@@ -38,14 +38,31 @@ cargo install --path .
 ## Usage
 
 ```bash
-space-rs [PATH]                          # scan PATH (default: current directory)
-space-rs ~/Downloads -d 1                # max display depth 1 (sizes stay fully recursive)
-space-rs . -a -t 10                      # include hidden files, top 10 entries per folder
-space-rs . -i                            # interactive drill-down (TUI)
-space-rs . --bytes                       # print sizes in bytes
-space-rs . --export html                 # export a detailed report (txt / csv / html)
+space-rs                                   # no args → shows help & prompts interactively
+space-rs [PATH]                            # scan PATH (default: current directory)
+space-rs ~/Downloads -d 1                  # max display depth 1 (sizes stay fully recursive)
+space-rs . -a -t 10                        # include hidden files, top 10 entries per folder
+space-rs . -i                              # interactive drill-down (TUI)
+space-rs . --bytes                         # print sizes in bytes
+space-rs . --export html                   # export a detailed report (txt / csv / html)
 space-rs . --export csv --export-dir ./reports
 ```
+
+### No-args interactive mode
+
+Run `space-rs` with **no arguments** and it prints the help/options then prompts you for each setting:
+
+```
+Directory path to scan [.]:
+Max depth (enter for unlimited):
+Show top N entries per folder (enter for all):
+Include hidden files? (y/n) [n]:
+Export report? (txt/csv/html/none) [none]:
+Print sizes in bytes? (y/n) [n]:
+Open interactive TUI? (y/n) [n]:
+```
+
+Press Enter to accept the defaults. Choose `y` for "Open interactive TUI?" to enter the drill-down terminal UI after scanning.
 
 | Option | Meaning |
 | ------ | ------- |

@@ -3,11 +3,11 @@
 //! Scan a directory tree, print file/folder sizes, and drill down interactively.
 //! Auto-detects the OS (Windows / macOS / Linux) and handles each gracefully.
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use humansize::{format_size as hs_format_size, BINARY};
 use std::cmp::Reverse;
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -500,8 +500,84 @@ mod tui {
     }
 }
 
+fn read_line(prompt: &str) -> io::Result<String> {
+    print!("{}", prompt);
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+/// When no CLI arguments are passed, show help and prompt the user for the
+/// scan settings interactively. Returns `None` if the user cancels (EOF/error).
+fn interactive_cli() -> Option<Cli> {
+    println!("{}", Cli::command().render_help());
+    println!();
+
+    let path = match read_line("Directory path to scan [.]: ") {
+        Ok(p) if p.is_empty() => ".".to_string(),
+        Ok(p) => p,
+        Err(_) => return None,
+    };
+
+    let max_depth = match read_line("Max depth (enter for unlimited): ") {
+        Ok(s) if s.is_empty() => None,
+        Ok(s) => s.parse::<usize>().ok(),
+        Err(_) => return None,
+    };
+
+    let top = match read_line("Show top N entries per folder (enter for all): ") {
+        Ok(s) if s.is_empty() => None,
+        Ok(s) => s.parse::<usize>().ok(),
+        Err(_) => return None,
+    };
+
+    let all = match read_line("Include hidden files? (y/n) [n]: ") {
+        Ok(s) => s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("yes"),
+        Err(_) => return None,
+    };
+
+    let export = match read_line("Export report? (txt/csv/html/none) [none]: ") {
+        Ok(s) => match s.to_lowercase().as_str() {
+            "txt" => Some(ExportFormat::Txt),
+            "csv" => Some(ExportFormat::Csv),
+            "html" => Some(ExportFormat::Html),
+            _ => None,
+        },
+        Err(_) => return None,
+    };
+
+    let bytes = match read_line("Print sizes in bytes? (y/n) [n]: ") {
+        Ok(s) => s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("yes"),
+        Err(_) => return None,
+    };
+
+    let interactive = match read_line("Open interactive TUI? (y/n) [n]: ") {
+        Ok(s) => s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("yes"),
+        Err(_) => return None,
+    };
+
+    Some(Cli {
+        path: PathBuf::from(path),
+        all,
+        max_depth,
+        top,
+        interactive,
+        bytes,
+        export,
+        export_dir: PathBuf::from("."),
+    })
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = if std::env::args().len() <= 1 {
+        match interactive_cli() {
+            Some(c) => c,
+            None => return,
+        }
+    } else {
+        Cli::parse()
+    };
 
     // OS auto-detect, reported to stderr so it never pollutes parseable stdout.
     eprintln!("space-rs: scanning on {} → {}", os_label(), cli.path.display());
