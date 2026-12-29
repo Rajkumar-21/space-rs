@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>space-rs — Disk Usage Explorer</title>
+<style>
+  :root {
+    --bg:#f5f7fa; --card:#ffffff; --text:#1f2937; --muted:#6b7280;
+    --border:#e5e7eb; --dir:#2563eb; --file:#6b7280; --accent:#10b981;
+    --err:#ef4444; --surface:#f3f4f6; --shadow:0 4px 6px -1px rgba(0,0,0,0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f1f5f9; --muted:#94a3b8;
+      --border:#334155; --dir:#60a5fa; --file:#94a3b8; --accent:#34d399;
+      --err:#f87171; --surface:#2d3748; --shadow:0 4px 6px -1px rgba(0,0,0,0); }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { background:var(--card); border-bottom:1px solid var(--border); padding:16px 24px; position:sticky; top:0; z-index:10; }
+  header h1 { margin:0; font-size:20px; display:flex; align-items:center; gap:10px; font-weight:700; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:12px; }
+  input[type=text] { padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text); font-size:14px; }
+  input[type=text]:focus { outline:none; border-color:var(--dir); }
+  button { padding:8px 14px; border:1px solid var(--border); border-radius:8px; background:var(--card); color:var(--text); cursor:pointer; font-size:14px; }
+  button:hover { background:var(--surface); }
+  button.primary { background:var(--dir); color:#fff; border-color:var(--dir); }
+  button.primary:hover { opacity:0.9; }
+  button:disabled { opacity:0.5; cursor:not-allowed; }
+  .exports { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
+  label { font-size:12px; color:var(--muted); }
+  main { padding:24px; max-width:1400px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(200px,1fr)); gap:16px; margin-bottom:24px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; box-shadow:var(--shadow); }
+  .card .label { font-size:11px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); margin-bottom:6px; font-weight:600; }
+  .card .value { font-size:28px; font-weight:800; }
+  .muted { color:var(--muted); font-size:13px; }
+  h2 { font-size:17px; margin:0 0 12px; color:var(--text); display:flex; align-items:center; gap:8px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); padding:10px 14px; border-bottom:1px solid var(--border); background:var(--surface); font-weight:600; }
+  td { padding:10px 14px; border-bottom:1px solid var(--border); font-size:13px; }
+  tr:last-child td { border-bottom:none; }
+  tr:hover { background:var(--surface); }
+  .row-dir { cursor:pointer; }
+  .row-dir:hover { background:#eef2f7; }
+  @media (prefers-color-scheme: dark) { .row-dir:hover { background:#334155; } }
+  .twistie { display:inline-block; width:20px; font-size:12px; user-select:none; }
+  .size { font-weight:700; white-space:nowrap; }
+  .pct { color:var(--muted); font-size:12px; }
+  .bytes { color:var(--muted); font-size:11px; font-family:monospace; white-space:nowrap; }
+  .kind-dir { color:var(--dir); font-weight:700; }
+  .kind-file { color:var(--file); }
+  .bar { height:10px; border-radius:5px; background:rgba(0,0,0,0.08); overflow:hidden; }
+  @media (prefers-color-scheme: dark) { .bar { background:rgba(255,255,255,0.08); } }
+  .bar-fill { height:100%; border-radius:5px; }
+  .bar-dir { background:linear-gradient(90deg,var(--dir),#60a5fa); }
+  .bar-file { background:linear-gradient(90deg,var(--accent),#34d399); }
+  .path { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:320px; }
+  .sym { color:var(--muted); font-size:12px; }
+  .err { color:var(--err); font-size:12px; font-weight:700; }
+  .empty { text-align:center; padding:40px; color:var(--muted); }
+  .loading { display:none; text-align:center; padding:24px; color:var(--muted); }
+  .top-wrap { display:grid; grid-template-columns: repeat(auto-fit,minmax(260px,1fr)); gap:16px; margin-bottom:24px; }
+  .top-card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; box-shadow:var(--shadow); }
+  .top-table { width:100%; border-collapse:collapse; }
+  .top-table td { padding:6px 4px; border-bottom:1px solid var(--border); font-size:13px; }
+  .top-table tr:last-child td { border-bottom:none; }
+  .filter { width:100%; max-width:360px; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text); margin-bottom:16px; }
+  .badge { display:inline-block; font-size:10px; padding:2px 8px; border-radius:10px; background:var(--border); color:var(--muted); margin-left:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>💾 space-rs <span id="osBadge" class="badge">—</span></h1>
+  <div class="toolbar">
+    <div style="display:flex;align-items:center;gap:8px;">
+      <label>Folder</label>
+      <input type="text" id="pathInput" placeholder="Choose a folder to scan...">
+    </div>
+    <button class="primary" id="scanBtn">Scan</button>
+    <button id="pickBtn">Choose folder</button>
+    <label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" id="incHidden" style="width:auto;margin:0;"> Include hidden</label>
+    <div class="exports">
+      <button onclick="exportFile('txt')">TXT</button>
+      <button onclick="exportFile('csv')">CSV</button>
+      <button onclick="exportFile('html')">HTML</button>
+      <button onclick="exportFile('xlsx')">XLSX</button>
+      <button onclick="exportFile('json')">JSON</button>
+    </div>
+  </div>
+</header>
+<main>
+  <input type="text" class="filter" id="filter" placeholder="Filter files/folders by name..." oninput="renderTree()">
+  <div id="summary" class="grid"></div>
+  <div class="top-wrap">
+    <div class="top-card"><h2>📁 Largest Folders <span class="badge" id="topDirsCount">0</span></h2>
+      <table class="top-table" id="topDirs"></table></div>
+    <div class="top-card"><h2>📄 Largest Files <span class="badge" id="topFilesCount">0</span></h2>
+      <table class="top-table" id="topFiles"></table></div>
+  </div>
+  <h2>📂 Scan Tree <span class="badge" id="rowCount">0 entries</span></h2>
+  <div id="loading" class="loading">Scanning, please wait…</div>
+  <div id="tree" style="overflow:auto;border:1px solid var(--border);border-radius:12px;background:var(--card);"></div>
+  <div id="empty" class="empty">Pick a folder and click Scan to see disk usage.</div>
+</main>
+<script>
+const API = location.origin;
+let tree = [];
+let totalSize = 0;
+let allRows = [];
+
+function fmtSize(bytes){
+  const u=['B','KiB','MiB','GiB','TiB','PiB'];
+  if(bytes===0) return '0 B';
+  let i=0; let v=bytes;
+  while(v>=1024 && i<u.length-1){ v/=1024; i++; }
+  return (i===0? String(Math.round(v)) : v.toFixed(2)) + ' ' + u[i];
+}
+function esc(t){ return String(t==null?'':t).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[m])); }
+
+async function pickFolder(){
+  try{
+    const res = await fetch(API + '/api/pick-folder', {method:'POST'});
+    const json = await res.json();
+    if(json.path){ document.getElementById('pathInput').value = json.path; document.getElementById('empty').style.display='none'; }
+  }catch(e){ alert('Folder picker failed: '+e); }
+}
+async function scan(){
+  const path = document.getElementById('pathInput').value || '.';
+  const inc = document.getElementById('incHidden').checked;
+  const btn = document.getElementById('scanBtn');
+  btn.disabled=true; btn.textContent='Scanning…';
+  document.getElementById('loading').style.display='block';
+  document.getElementById('tree').innerHTML='';
+  document.getElementById('summary').innerHTML='';
+  document.getElementById('topDirs').innerHTML='';
+  document.getElementById('topFiles').innerHTML='';
+  try{
+    const res = await fetch(API + '/api/scan', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path, include_hidden: inc})});
+    if(!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    totalSize = data.total_size || 0;
+    allRows = data.rows || [];
+    tree = buildTree(allRows);
+    renderAll(data);
+  }catch(e){ alert('Scan failed: '+e); }
+  finally{ btn.disabled=false; btn.textContent='Scan'; document.getElementById('loading').style.display='none'; }
+}
+function exportFile(fmt){
+  const path = document.getElementById('pathInput').value || '.';
+  const inc = document.getElementById('incHidden').checked;
+  location.href = API + '/api/export?format=' + encodeURIComponent(fmt) + '&path=' + encodeURIComponent(path) + '&include_hidden=' + inc;
+}
+function renderAll(data){
+  const s = document.getElementById('summary');
+  s.innerHTML = `
+    <div class="card"><div class="label">Total size</div><div class="value">${fmtSize(data.total_size||0)}</div><div class="muted">${data.total_size||0} bytes</div></div>
+    <div class="card"><div class="label">Folders</div><div class="value">${data.dir_count||0}</div></div>
+    <div class="card"><div class="label">Files</div><div class="value">${data.file_count||0}</div></div>
+    <div class="card"><div class="label">Errors</div><div class="value">${data.error_count||0}</div></div>
+    <div class="card"><div class="label">Path</div><div class="value" style="font-size:14px;white-space:normal;word-break:break-all">${esc(data.path||'.')}</div></div>
+  `;
+  document.getElementById('rowCount').textContent = allRows.length + ' entries';
+  const tdirs = document.getElementById('topDirs'); tdirs.innerHTML='';
+  (data.largest_dirs||[]).forEach(r=>{
+    const pct = totalSize? ((r.size/totalSize)*100).toFixed(1):0;
+    const w = totalSize? Math.max(1,(r.size/totalSize)*100):0;
+    tdirs.innerHTML += `<tr><td style="width:120px"><div class="size">${fmtSize(r.size)}</div><div class="pct">${pct}%</div></td><td><div class="bar" style="width:140px"><div class="bar-fill bar-dir" style="width:${w}%"></div></div></td><td class="path" title="${esc(r.name)}">${esc(r.name)}</td></tr>`;
+  });
+  document.getElementById('topDirsCount').textContent = (data.largest_dirs||[]).length;
+  const tfiles = document.getElementById('topFiles'); tfiles.innerHTML='';
+  (data.largest_files||[]).forEach(r=>{
+    const pct = totalSize? ((r.size/totalSize)*100).toFixed(1):0;
+    const w = totalSize? Math.max(1,(r.size/totalSize)*100):0;
+    tfiles.innerHTML += `<tr><td style="width:120px"><div class="size">${fmtSize(r.size)}</div><div class="pct">${pct}%</div></td><td><div class="bar" style="width:140px"><div class="bar-fill bar-file" style="width:${w}%"></div></div></td><td class="path" title="${esc(r.name)}">${esc(r.name)}</td></tr>`;
+  });
+  document.getElementById('topFilesCount').textContent = (data.largest_files||[]).length;
+  renderTree();
+}
+function buildTree(rows){
+  const root = {depth:-1, children:[]};
+  const stack=[root];
+  for(const row of rows){
+    const node = {...row, children:[], collapsed: row.kind==='Dir' && row.depth>=1};
+    while(stack.length>1 && stack[stack.length-1].depth >= row.depth) stack.pop();
+    stack[stack.length-1].children.push(node);
+    stack.push(node);
+  }
+  return root.children;
+}
+function renderTree(){
+  const filter = document.getElementById('filter').value.toLowerCase();
+  const treeEl = document.getElementById('tree');
+  let html = '<table><thead><tr><th style="width:40px;"></th><th style="width:150px">Size</th><th>Name / Path</th><th style="width:90px">Type</th><th style="width:70px">Depth</th></tr></thead><tbody>';
+  const matched = filter ? new Set() : null;
+  if(filter){
+    function mark(nodes){ let any=false; for(const n of nodes){ const self=(n.name||'').toLowerCase().includes(filter); let childAny=false; if(n.children.length) childAny=mark(n.children); if(self||childAny){ matched.add(n.path); n._show=true; any=true;} else n._show=false;} return any;}
+    mark(tree);
+  }
+  function walk(nodes, depth){
+    for(const n of nodes){
+      if(filter && !matched.has(n.path)) continue;
+      const hasKids = n.children.length>0;
+      const collapsed = n.kind==='Dir' && n.collapsed;
+      const showKids = hasKids && !collapsed;
+      const pct = totalSize? ((n.size/totalSize)*100).toFixed(1):0;
+      const w = totalSize? Math.max(1,(n.size/totalSize)*100):0;
+      const indent = depth*18;
+      const twist = hasKids ? `<span class="twistie" onclick="toggle('${esc(n.path)}')">${n.collapsed?'▶':'▼'}</span>` : `<span class="twistie">·</span>`;
+      let errHtml='', symHtml='';
+      if(n.error) errHtml=` <span class="err">[ERROR: ${esc(n.error)}]</span>`;
+      if(n.symlink) symHtml=` <span class="sym">↪ symlink</span>`;
+      html += `<tr class="${n.kind==='Dir'?'row-dir':''}" style="padding-left:${indent}px;">
+        <td>${twist}</td>
+        <td><div class="size">${fmtSize(n.size)}</div><div class="pct">${pct}%</div><div class="bar" style="width:140px"><div class="bar-fill ${n.kind==='Dir'?'bar-dir':'bar-file'}" style="width:${w}%"></div></div></td>
+        <td><span class="kind-${n.kind}">[${n.kind}]</span> <span style="font-weight:600">${esc(n.name)}</span><br><span class="path" title="${esc(n.path)}">${esc(n.path)}</span>${symHtml}${errHtml}</td>
+        <td>${n.kind}</td><td>${n.depth}</td>
+      </tr>`;
+      if(showKids) walk(n.children, depth+1);
+    }
+  }
+  walk(tree, 0);
+  html += '</tbody></table>';
+  treeEl.innerHTML = html;
+  document.getElementById('empty').style.display = allRows.length?'none':'block';
+}
+function toggle(path){
+  function flip(nodes){
+    for(const n of nodes){
+      if(n.path===path){ n.collapsed = !n.collapsed; return true; }
+      if(n.children.length && flip(n.children)) return true;
+    }
+    return false;
+  }
+  flip(tree);
+  renderTree();
+}
+document.getElementById('pickBtn').addEventListener('click', pickFolder);
+document.getElementById('scanBtn').addEventListener('click', scan);
+</script>
+</body>
+</html>

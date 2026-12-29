@@ -43,8 +43,10 @@ space-rs [PATH]                            # scan PATH (default: current directo
 space-rs ~/Downloads -d 1                  # max display depth 1 (sizes stay fully recursive)
 space-rs . -a -t 10                        # include hidden files, top 10 entries per folder
 space-rs . -i                              # interactive drill-down (TUI)
+space-rs --ui                              # open browser-based visual UI (desktop app mode)
 space-rs . --bytes                         # print sizes in bytes
-space-rs . --export html                   # export a detailed report (txt / csv / html)
+space-rs . --export html                   # export a detailed report (txt / csv / html / xlsx)
+space-rs . --export xlsx                   # Excel workbook with summary + charts
 space-rs . --export csv --export-dir ./reports
 ```
 
@@ -72,20 +74,22 @@ Press Enter to accept the defaults. Choose `y` for "Open interactive TUI?" to en
 | `-t, --top N` | Show only the N largest entries per directory |
 | `-i, --interactive` | Terminal UI: descend into folders and climb back out |
 | `--bytes` | Print sizes in bytes instead of human-readable form |
-| `--export FORMAT` | Export a report: `txt`, `csv`, or `html` |
+| `--export FORMAT` | Export a report: `txt`, `csv`, `html`, or `xlsx` |
 | `--export-dir DIR` | Where to write the report (default: `.`) |
 
 ### Exporting a report (for non-technical recipients)
 
-The exported report lists every file and folder with size, depth, parent path,
-and any errors — ideal for sharing disk-usage details.
+The exported report lists every file and folder with its **full path**, size,
+depth, parent path, and any errors — ideal for sharing disk-usage details.
+After exporting, the command prints the absolute file location of the report so
+you can open it directly.
 
-- **txt** — plain, readable report.
+- **txt** — plain, readable report with full paths.
 - **csv** — opens directly in Excel; use **Save As → Excel Workbook (.xlsx)**.
-- **html** — a styled, printable page; open in a browser and use **Print → Save as PDF**.
+- **html** — a styled, printable page with full paths; open in a browser and use **Print → Save as PDF**.
+- **xlsx** — a real Excel workbook with a Summary sheet, Largest Folders/Files sheets with bar charts, and a Full Tree sheet.
 
-PDF and XLSX are produced this way (browser print-to-PDF, Excel Save-As) so no
-extra Rust dependencies are needed and the report stays lightweight.
+After the scan finishes, the total size of the scanned path is shown. PDF and XLSX are produced without extra Rust dependencies and the report stays lightweight.
 
 ## Interactive mode (`-i`)
 
@@ -102,6 +106,36 @@ Requires a real terminal (stdin and stdout must be a TTY).
 Entries are sorted by size; directories marked `[D]` and files `[F]`; symlinks
 are shown but never followed (prevents double counting and cycles). Unreadable
 items show an `[ERROR: …]` note instead of aborting the scan.
+
+## Web UI mode (`--ui`)
+
+Launch a local web server and open your system browser to a visual, mouse-friendly
+explorer:
+
+```bash
+space-rs --ui           # open browser; pick a folder, scan, and export
+space-rs --ui ~/Photos  # pre-fill the starting folder
+```
+
+In the browser you can:
+
+- **Choose a folder** — click **Choose folder** to open a native desktop folder picker
+  dialog, or paste a path directly.
+- **Scan** — click **Scan** to compute recursive sizes for every file and folder.
+- **Explore visually** — summary cards (total size, folders, files, errors), bar charts
+  for the largest folders and files, and a collapsible, indented scan tree with per-row
+  size bars and depth. A name filter narrows the tree.
+- **Export** — download the report in **TXT**, **CSV**, **HTML** or **XLSX** (JSON is also
+  available via the browser API). CSV opens in Excel (Save As → .xlsx); HTML prints to PDF
+  from any browser (Print → Save as PDF).
+
+The UI runs entirely on `http://127.0.0.1:<port>` on your machine — nothing is uploaded.
+Press `Ctrl+C` in the terminal to stop the server.
+
+**Desktop app behavior:** when the bundled executable (`.exe` / `.dmg` / Linux binary) is
+opened directly (no arguments, no terminal), it launches the desktop app — the browser-based
+UI above. When run from a terminal with arguments (e.g. `space-rs /path --export xlsx`), it
+uses the terminal-based approach (scan, print tree, and/or export).
 
 ## OS behavior
 

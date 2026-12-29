@@ -3,13 +3,26 @@
 //! Scan a directory tree, print file/folder sizes, and drill down interactively.
 //! Auto-detects the OS (Windows / macOS / Linux) and handles each gracefully.
 
+use axum::{
+    body::Body,
+    extract::{Json, Query},
+    http::{header, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    serve, Router,
+};
 use clap::{CommandFactory, Parser};
 use humansize::{format_size as hs_format_size, BINARY};
+use rust_xlsxwriter::{Chart, ChartType, Workbook};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::net::TcpListener;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -42,6 +55,10 @@ struct Cli {
     #[arg(short = 'i', long = "interactive")]
     interactive: bool,
 
+    /// Launch a local web UI in the browser to pick a folder, scan it visually, and export results.
+    #[arg(short = 'u', long = "ui")]
+    ui: bool,
+
     /// Print sizes in bytes instead of human-readable form
     #[arg(long = "bytes")]
     bytes: bool,
@@ -56,7 +73,7 @@ struct Cli {
     export_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 enum NodeKind {
     File,
     Dir,
@@ -71,6 +88,19 @@ enum ExportFormat {
     Txt,
     Csv,
     Html,
+    /// Real Excel workbook (.xlsx) with summary sheets and charts.
+    Xlsx,
+}
+
+/// Embedded single-file web UI served in `--ui` mode.
+const UI_HTML: &str = include_str!("ui.html");
+
+/// Request body for POST /api/scan.
+#[derive(Deserialize)]
+struct ScanRequest {
+    path: String,
+    #[serde(default)]
+    include_hidden: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -566,6 +596,7 @@ fn interactive_cli() -> Option<Cli> {
         bytes,
         export,
         export_dir: PathBuf::from("."),
+        ui: false,
     })
 }
 
@@ -580,8 +611,23 @@ fn has_positional_arg() -> bool {
 }
 
 fn main() {
-    let cli = if std::env::args().len() <= 1 {
-        // No arguments at all → full interactive mode
+    let args: Vec<String> = std::env::args().collect();
+    let want_ui = args.iter().any(|a| a == "--ui");
+    // Launched from a desktop shortcut / bundled app (no args, not attached to a TTY)
+    // → open the desktop (browser) app instead of prompting in a terminal.
+    let desktop_launch = args.len() <= 1 && !io::stdin().is_terminal();
+
+    let cli = if want_ui || desktop_launch {
+        // Explicit --ui, or launched from desktop with no args → desktop app (browser UI).
+        match Cli::try_parse_from(args.iter().cloned()) {
+            Ok(c) => c,
+            Err(e) => {
+                e.print().ok();
+                std::process::exit(2);
+            }
+        }
+    } else if args.len() <= 1 {
+        // No arguments at all → full interactive mode (terminal)
         match interactive_cli() {
             Some(c) => c,
             None => return,
@@ -596,6 +642,14 @@ fn main() {
         Cli::parse()
     };
 
+    if want_ui || desktop_launch {
+        if let Err(e) = ui_mode(&cli) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // OS auto-detect, reported to stderr so it never pollutes parseable stdout.
     eprintln!("space-rs: scanning on {} → {}", os_label(), cli.path.display());
 
@@ -609,7 +663,14 @@ fn main() {
             if let Some(fmt) = cli.export {
                 match export_report(&root, fmt, &cli.export_dir) {
                     Ok(report_path) => {
-                        eprintln!("report written → {}", report_path.display());
+                        // Show the absolute file location so the result report can be opened.
+                        let abs_path = std::fs::canonicalize(&report_path)
+                            .unwrap_or_else(|_| report_path.clone());
+                        eprintln!();
+                        eprintln!("┌──────────────────────────────────────────────────────────────┐");
+                        eprintln!("│ Report written → {} │", abs_path.display());
+                        eprintln!("│ Open this file to view the full scan result.                 │");
+                        eprintln!("└──────────────────────────────────────────────────────────────┘");
                     }
                     Err(e) => {
                         eprintln!("error: failed to write report: {e}");
@@ -630,11 +691,18 @@ fn main() {
                 }
             } else {
                 print_tree(&root, "", true, cli.max_depth, cli.top, cli.bytes);
+                eprintln!();
+                eprintln!("═════════════════════════════════════════════════════════════════");
                 eprintln!(
-                    "\nTotal: {}  ({} bytes)",
+                    "│ Scan complete: {}                                   │",
+                    cli.path.display()
+                );
+                eprintln!(
+                    "│ Total size: {}  ({} bytes)                              │",
                     format_size(root.size, cli.bytes),
                     root.size
                 );
+                eprintln!("═════════════════════════════════════════════════════════════════");
             }
         }
         Err(e) => {
@@ -642,6 +710,204 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Web UI mode (--ui)
+// ---------------------------------------------------------------------------
+
+/// Launch the axum web server on a free localhost port, open the system browser,
+/// and run until Ctrl+C.
+fn ui_mode(cli: &Cli) -> io::Result<()> {
+    let rt = tokio::runtime::Runtime::new()
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+    rt.block_on(async_ui_mode(cli))
+}
+
+async fn async_ui_mode(cli: &Cli) -> io::Result<()> {
+    let _ = cli; // the path pre-fills the UI input; the browser drives the rest.
+    let app = Router::new()
+        .route("/", get(serve_ui))
+        .route("/api/pick-folder", post(pick_folder))
+        .route("/api/scan", post(scan_handler))
+        .route("/api/export", get(export_handler));
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| io::Error::new(io::ErrorKind::AddrNotAvailable, e.to_string()))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?
+        .port();
+
+    let _ = open_browser(&format!("http://127.0.0.1:{port}"));
+    eprintln!("space-rs UI: http://127.0.0.1:{port}  (press Ctrl+C to stop)");
+
+    let server = serve(listener, app).with_graceful_shutdown(async {
+        tokio::signal::ctrl_c().await.ok();
+    });
+    server
+        .await
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+    Ok(())
+}
+
+/// Open the default system browser to `url`.
+fn open_browser(url: &str) {
+    let (cmd, args) = if cfg!(target_os = "windows") {
+        ("cmd", vec!["/c", "start", url])
+    } else if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else {
+        ("xdg-open", vec![url])
+    };
+    let _ = std::process::Command::new(cmd).args(args).spawn();
+}
+
+/// Serve the embedded single-page web UI.
+async fn serve_ui() -> Html<&'static str> {
+    Html(UI_HTML)
+}
+
+/// POST /api/pick-folder — open a native desktop folder picker dialog.
+async fn pick_folder() -> Json<serde_json::Value> {
+    let path = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new().pick_folder()
+    })
+    .await
+    .ok()
+    .flatten()
+    .map(|p| p.display().to_string())
+    .unwrap_or_default();
+    Json(json!({ "path": path }))
+}
+
+/// POST /api/scan — scan a directory and return JSON results.
+async fn scan_handler(Json(req): Json<ScanRequest>) -> Response {
+    let path = PathBuf::from(req.path);
+    let scan_path = path.clone();
+    let result = tokio::task::spawn_blocking(move || scan(&scan_path, req.include_hidden)).await;
+    match result {
+        Ok(Ok(root)) => {
+            let mut rows = Vec::new();
+            flatten(&root, 0, "", &mut rows);
+            let stats = compute_stats(&rows, root.size);
+            Json(json!({
+                "path": path.display().to_string(),
+                "total_size": root.size,
+                "file_count": stats.file_count,
+                "dir_count": stats.dir_count,
+                "error_count": stats.error_count,
+                "rows": rows,
+                "largest_dirs": stats.largest_dirs,
+                "largest_files": stats.largest_files,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => err_response(e),
+        Err(e) => err_response(io::Error::new(io::ErrorKind::Other, e.to_string())),
+    }
+}
+
+/// GET /api/export — scan and return a downloadable report file.
+async fn export_handler(Query(params): Query<HashMap<String, String>>) -> Response {
+    let fmt = params.get("format").map(|s| s.as_str()).unwrap_or("txt");
+    let path = PathBuf::from(
+        params
+            .get("path")
+            .cloned()
+            .unwrap_or_else(|| ".".to_string()),
+    );
+    let include_hidden = params.get("include_hidden").map(|s| s == "true").unwrap_or(false);
+
+    let scan_path = path.clone();
+    let root = match tokio::task::spawn_blocking(move || scan(&scan_path, include_hidden)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return err_response(e),
+        Err(e) => return err_response(io::Error::new(io::ErrorKind::Other, e.to_string())),
+    };
+
+    match fmt {
+        "csv" => export_as_response(&root, ExportFormat::Csv, "text/csv", "space-rs-report.csv"),
+        "html" => {
+            export_as_response(&root, ExportFormat::Html, "text/html", "space-rs-report.html")
+        }
+        "json" => {
+            let mut rows = Vec::new();
+            flatten(&root, 0, "", &mut rows);
+            let payload = json!({
+                "path": path.display().to_string(),
+                "total_size": root.size,
+                "rows": rows,
+            });
+            match serde_json::to_vec_pretty(&payload) {
+                Ok(bytes) => response_with(bytes, "application/json", "space-rs-report.json"),
+                Err(e) => err_response(io::Error::new(io::ErrorKind::Other, e.to_string())),
+            }
+        }
+        "xlsx" => export_as_response(
+            &root,
+            ExportFormat::Xlsx,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "space-rs-report.xlsx",
+        ),
+        _ => export_as_response(&root, ExportFormat::Txt, "text/plain", "space-rs-report.txt"),
+    }
+}
+
+/// Render `root` to `fmt` in a temp directory and return the file bytes.
+fn export_bytes(root: &Node, fmt: ExportFormat) -> io::Result<Vec<u8>> {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "space-rs-export-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    ));
+    fs::create_dir_all(&tmp_dir)?;
+    let report_path = export_report(root, fmt, &tmp_dir)?;
+    let bytes = fs::read(&report_path)?;
+    let _ = fs::remove_file(&report_path);
+    let _ = fs::remove_dir(&tmp_dir);
+    Ok(bytes)
+}
+
+/// Build a downloadable HTTP response for a rendered report.
+fn export_as_response(
+    root: &Node,
+    fmt: ExportFormat,
+    content_type: &'static str,
+    filename: &str,
+) -> Response {
+    match export_bytes(root, fmt) {
+        Ok(bytes) => response_with(bytes, content_type, filename),
+        Err(e) => err_response(e),
+    }
+}
+
+/// Build an HTTP response with a file body and download headers.
+fn response_with(bytes: Vec<u8>, content_type: &'static str, filename: &str) -> Response {
+    let mut response = Response::new(Body::from(bytes));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap());
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")).unwrap(),
+    );
+    response
+}
+
+/// Build a 500 JSON error response.
+fn err_response(e: io::Error) -> Response {
+    let body = serde_json::to_string(&json!({ "error": e.to_string() })).unwrap();
+    let mut response = Response::new(Body::from(body));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_str("application/json").unwrap());
+    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    response
 }
 
 /// Interactive CLI when flags are passed but no path — skips already-specified
@@ -672,6 +938,7 @@ fn interactive_cli_with_defaults() -> Option<Cli> {
         bytes: parsed.bytes,
         export: parsed.export,
         export_dir: parsed.export_dir,
+        ui: parsed.ui,
     })
 }
 
@@ -692,7 +959,7 @@ fn timestamp() -> String {
 }
 
 /// One flattened row of the scan tree, suitable for a report.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 struct ReportRow {
     path: String,
     name: String,
@@ -722,7 +989,7 @@ fn flatten(node: &Node, depth: usize, parent: &str, rows: &mut Vec<ReportRow>) {
 }
 
 /// Computed scan statistics for summary / visualization sections.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[allow(dead_code)]
 struct ScanStats {
     total_size: u64,
@@ -781,6 +1048,7 @@ fn report_name(fmt: ExportFormat) -> String {
         ExportFormat::Txt => "txt",
         ExportFormat::Csv => "csv",
         ExportFormat::Html => "html",
+        ExportFormat::Xlsx => "xlsx",
     };
     format!("space-rs-report-{}.{}", timestamp(), ext)
 }
@@ -1033,7 +1301,7 @@ fn export_html(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pa
                 <td class='bytes'>{}</td>
                 <td class='depth'>{}</td>
                 <td class='parent'>{}</td>
-                <td class='path'>{}{}{}</td>
+                <td class='path' title='{}'>{}{}{}</td>
             </tr>",
             format_size(r.size, false),
             pct,
@@ -1041,7 +1309,8 @@ fn export_html(rows: &[ReportRow], total_size: u64, dir: &Path) -> io::Result<Pa
             r.size,
             r.depth,
             r.parent,
-            r.name,
+            r.path,      // title: full path of the file/folder
+            r.path,      // full path (not just the name)
             sym,
             err
         ));
@@ -1240,7 +1509,148 @@ fn export_report(
         ExportFormat::Txt => export_txt(&rows, total_size, dir),
         ExportFormat::Csv => export_csv(&rows, total_size, dir),
         ExportFormat::Html => export_html(&rows, total_size, dir),
+        ExportFormat::Xlsx => export_xlsx(root, total_size, dir)
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string())),
     }
+}
+
+/// Real Excel workbook (.xlsx) with summary, largest folders/files and a full tree sheet,
+/// including bar charts for visualisation.
+fn export_xlsx(
+    root: &Node,
+    total_size: u64,
+    dir: &Path,
+) -> Result<PathBuf, rust_xlsxwriter::XlsxError> {
+    let name = report_name(ExportFormat::Xlsx);
+    let path = dir.join(&name);
+
+    let mut rows = Vec::new();
+    flatten(root, 0, "", &mut rows);
+    let stats = compute_stats(&rows, total_size);
+
+    let mut workbook = Workbook::new();
+
+    // ---- Summary sheet ----
+    {
+        let sheet = workbook.add_worksheet();
+        sheet.set_name("Summary")?;
+        sheet.write_string(0, 0, "space-rs — Disk Usage Report")?;
+        sheet.write_string(1, 0, "Scanned path")?;
+        sheet.write_string(1, 1, &root.path.display().to_string())?;
+        sheet.write_string(2, 0, "Total size")?;
+        sheet.write_string(2, 1, &format_size(total_size, false))?;
+        sheet.write_number(2, 2, total_size as f64)?;
+        sheet.write_string(3, 0, "Folders")?;
+        sheet.write_number(3, 1, stats.dir_count as f64)?;
+        sheet.write_string(4, 0, "Files")?;
+        sheet.write_number(4, 1, stats.file_count as f64)?;
+        if stats.error_count > 0 {
+            sheet.write_string(5, 0, "Errors")?;
+            sheet.write_number(5, 1, stats.error_count as f64)?;
+        }
+        sheet.write_string(6, 0, "Generated")?;
+        sheet.write_string(6, 1, &timestamp())?;
+        sheet.set_column_width(0, 22)?;
+        sheet.set_column_width(1, 60)?;
+    }
+
+    // ---- Largest Folders sheet with chart ----
+    let dir_count = stats.largest_dirs.len();
+    {
+        let sheet = workbook.add_worksheet();
+        sheet.set_name("Largest Folders")?;
+        sheet.write_string(0, 0, "Folder")?;
+        sheet.write_string(0, 1, "Size (bytes)")?;
+        sheet.write_string(0, 2, "Size")?;
+        sheet.write_string(0, 3, "% of Total")?;
+        sheet.write_string(0, 4, "Full Path")?;
+        let mut r: u32 = 1;
+        for entry in &stats.largest_dirs {
+            sheet.write_string(r, 0, &entry.name)?;
+            sheet.write_number(r, 1, entry.size as f64)?;
+            sheet.write_string(r, 2, &format_size(entry.size, false))?;
+            sheet.write_string(r, 3, &percent(entry.size, total_size))?;
+            sheet.write_string(r, 4, &entry.path)?;
+            r += 1;
+        }
+        if dir_count > 0 {
+            let mut chart = Chart::new(ChartType::Bar);
+            let last = dir_count as u32; // data rows 1..=dir_count
+            chart
+                .add_series()
+                .set_categories(("Largest Folders", 1u32, 0u16, last, 0u16))
+                .set_values(("Largest Folders", 1u32, 1u16, last, 1u16));
+            chart.title().set_name("Largest Folders by Size");
+            sheet.insert_chart(2, 6, &chart)?;
+        }
+        sheet.set_column_width(0, 30)?;
+        sheet.set_column_width(4, 60)?;
+    }
+
+    // ---- Largest Files sheet with chart ----
+    let file_count = stats.largest_files.len();
+    {
+        let sheet = workbook.add_worksheet();
+        sheet.set_name("Largest Files")?;
+        sheet.write_string(0, 0, "File")?;
+        sheet.write_string(0, 1, "Size (bytes)")?;
+        sheet.write_string(0, 2, "Size")?;
+        sheet.write_string(0, 3, "% of Total")?;
+        sheet.write_string(0, 4, "Full Path")?;
+        let mut r: u32 = 1;
+        for entry in &stats.largest_files {
+            sheet.write_string(r, 0, &entry.name)?;
+            sheet.write_number(r, 1, entry.size as f64)?;
+            sheet.write_string(r, 2, &format_size(entry.size, false))?;
+            sheet.write_string(r, 3, &percent(entry.size, total_size))?;
+            sheet.write_string(r, 4, &entry.path)?;
+            r += 1;
+        }
+        if file_count > 0 {
+            let mut chart = Chart::new(ChartType::Bar);
+            let last = file_count as u32;
+            chart
+                .add_series()
+                .set_categories(("Largest Files", 1u32, 0u16, last, 0u16))
+                .set_values(("Largest Files", 1u32, 1u16, last, 1u16));
+            chart.title().set_name("Largest Files by Size");
+            sheet.insert_chart(2, 6, &chart)?;
+        }
+        sheet.set_column_width(0, 30)?;
+        sheet.set_column_width(4, 60)?;
+    }
+
+    // ---- Full Tree sheet ----
+    {
+        let sheet = workbook.add_worksheet();
+        sheet.set_name("Full Tree")?;
+        sheet.write_string(0, 0, "Depth")?;
+        sheet.write_string(0, 1, "Type")?;
+        sheet.write_string(0, 2, "Size (bytes)")?;
+        sheet.write_string(0, 3, "Size")?;
+        sheet.write_string(0, 4, "% of Total")?;
+        sheet.write_string(0, 5, "Name")?;
+        sheet.write_string(0, 6, "Full Path")?;
+        let mut r: u32 = 1;
+        for entry in &rows {
+            sheet.write_number(r, 0, entry.depth as f64)?;
+            sheet.write_string(
+                r,
+                1,
+                if entry.kind == NodeKind::Dir { "Dir" } else { "File" },
+            )?;
+            sheet.write_number(r, 2, entry.size as f64)?;
+            sheet.write_string(r, 3, &format_size(entry.size, false))?;
+            sheet.write_string(r, 4, &percent(entry.size, total_size))?;
+            sheet.write_string(r, 5, &entry.name)?;
+            sheet.write_string(r, 6, &entry.path)?;
+            r += 1;
+        }
+        sheet.set_column_width(6, 80)?;
+    }
+
+    workbook.save(&path)?;
+    Ok(path)
 }
 
 #[cfg(test)]
