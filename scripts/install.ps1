@@ -41,18 +41,33 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     # Add cargo to PATH for this session
     $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 } else {
-    Write-Host "==> Rust already installed: $(cargo --version)" -ForegroundColor Green
+    Write-Host "==> Rust already installed: $(cargo --version 2>$null | Select-Object -First 1)" -ForegroundColor Green
 }
 
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+# Ensure cargo is on PATH (covers both fresh installs and pre-existing Rust).
+$cargoDir = Join-Path $env:USERPROFILE ".cargo\bin"
+if (Test-Path $cargoDir) {
+    $env:PATH = "$cargoDir;$env:PATH"
+}
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    Write-Error "cargo not found after Rust installation"
+    Write-Error "cargo not found. Please install Rust (https://rustup.rs/) and try again."
     exit 1
 }
 
-Write-Host "    cargo: $(cargo --version)" -ForegroundColor Green
-Write-Host "    rustc: $(rustc --version)" -ForegroundColor Green
+# Verify the existing toolchain can actually build before we download sources.
+try {
+    Write-Host "    cargo: $(cargo --version)" -ForegroundColor Green
+    Write-Host "    rustc: $(rustc --version)" -ForegroundColor Green
+    $rustVer = rustc --version 2>$null
+    if (-not $rustVer -or $rustVer -notmatch "1\.[0-9]+") {
+        Write-Error "Rust toolchain seems broken or too old. Run 'rustup update' and try again."
+        exit 1
+    }
+} catch {
+    Write-Error "Rust toolchain check failed: $_"
+    exit 1
+}
 
 # ---------------------------------------------------------------------------
 # 2. Download source

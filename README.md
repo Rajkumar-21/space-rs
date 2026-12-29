@@ -160,7 +160,7 @@ curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/latest/download/inst
 Install a specific version:
 
 ```bash
-curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.3.3/install.sh | bash
+curl -fsSL https://github.com/Rajkumar-21/space-rs/releases/download/v0.3.0/install.sh | bash
 ```
 
 > **Note:** `releases/latest/download` serves the last *published* release, not the newest tag. If you've just pushed a tag and the GitHub Actions build hasn't published the release yet (or you want the script exactly as it is on `master`), pull it straight from the source instead:
@@ -177,7 +177,7 @@ iwr -useb https://github.com/Rajkumar-21/space-rs/releases/latest/download/insta
 Install a specific version:
 
 ```powershell
-iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.3.3/install.ps1 | iex
+iwr -useb https://github.com/Rajkumar-21/space-rs/releases/download/v0.3.0/install.ps1 | iex
 ```
 
 > **Note:** `releases/latest/download` serves the last *published* release, not the newest tag. If you've just pushed a tag and the GitHub Actions build hasn't published the release yet (or you want the script exactly as it is on `master`), pull it straight from the source instead:

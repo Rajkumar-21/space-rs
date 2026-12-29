@@ -913,7 +913,15 @@ fn err_response(e: io::Error) -> Response {
 /// Interactive CLI when flags are passed but no path — skips already-specified
 /// options and only prompts for the missing path (plus optional overrides).
 fn interactive_cli_with_defaults() -> Option<Cli> {
-    let parsed = Cli::try_parse().ok()?;
+    let parsed = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            // clap returns DisplayVersion/DisplayHelp for --version/--help;
+            // print it and exit, matching Cli::parse() behavior.
+            let _ = e.print();
+            std::process::exit(e.exit_code());
+        }
+    };
 
     let path = match read_line(&format!(
         "Directory path to scan [{}]: ",
